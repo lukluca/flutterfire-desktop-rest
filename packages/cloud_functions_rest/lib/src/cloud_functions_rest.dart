@@ -110,7 +110,9 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
     } else {
       token = null;
       // Without a source there is no token to hold back.
-      if (CloudFunctionsRest.idTokenSource != null) warnOfWithheldToken(url);
+      CloudFunctionsRest.idTokenSource == null
+          ? warnOfMissingSource()
+          : warnOfWithheldToken(url);
     }
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
     // The caller already has its error: the function must not run after it.

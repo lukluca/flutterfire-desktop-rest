@@ -13,6 +13,7 @@ import 'package:firebase_core_platform_interface/firebase_core_platform_interfac
     show FirebasePlatform;
 import 'package:firebase_core_rest/firebase_core_rest.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -251,6 +252,37 @@ void main() {
         expect(requests, isEmpty);
       });
     }
+
+    for (final (exception, code) in [
+      (http.ClientException('refused'), 'unavailable'),
+      (const SocketException('refused'), 'unavailable'),
+      (TimeoutException('too slow'), 'unavailable'),
+      (MissingPluginException('no plugin'), 'unauthenticated'),
+      (PlatformException(code: 'locked'), 'unauthenticated'),
+    ]) {
+      test('whose source throws a ${exception.runtimeType} is $code, and '
+          'nothing is sent', () async {
+        CloudFunctionsRest.idTokenSource = (_) async => throw exception;
+
+        final error = await failureOf(
+          functions.httpsCallable('greet').call<void>(),
+        );
+
+        expect(error.code, code);
+        expect(error.message, contains('$exception'));
+        expect(requests, isEmpty);
+      });
+    }
+
+    test('whose source throws an Error fails with that same Error', () async {
+      final bug = StateError('bug');
+      CloudFunctionsRest.idTokenSource = (_) async => throw bug;
+
+      await expectLater(
+        functions.httpsCallable('greet').call<void>(),
+        throwsA(same(bug)),
+      );
+    });
   });
 
   group('the warning about a missing source', () {

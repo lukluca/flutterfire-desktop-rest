@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart';
 import 'package:cloud_functions_rest/src/callable_codec.dart';
@@ -39,6 +40,10 @@ class CloudFunctionsRest extends FirebaseFunctionsPlatform {
   /// CloudFunctionsRest.idTokenSource = (app) async =>
   ///     await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
   /// ```
+  ///
+  /// An [Exception] it throws fails the call with a
+  /// [FirebaseFunctionsException]: `unavailable` for a network failure or a
+  /// timeout, `unauthenticated` for the rest. An [Error] is not caught.
   static IdTokenSource? idTokenSource;
 
   final http.Client _client;
@@ -149,6 +154,17 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
             ? 'unavailable'
             : 'unauthenticated',
         'The ID token could not be read: ${error.code}',
+        stackTrace,
+      );
+    } on Exception catch (error, stackTrace) {
+      // The source belongs to the app: it can throw anything.
+      _fail(
+        error is http.ClientException ||
+                error is SocketException ||
+                error is TimeoutException
+            ? 'unavailable'
+            : 'unauthenticated',
+        'The ID token could not be read: $error',
         stackTrace,
       );
     }

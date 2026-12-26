@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart';
 import 'package:cloud_functions_rest/src/callable_codec.dart';
+import 'package:cloud_functions_rest/src/missing_source_warning.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:http/http.dart' as http;
 
@@ -29,7 +30,8 @@ class CloudFunctionsRest extends FirebaseFunctionsPlatform {
   }
 
   /// Where the ID token sent with each call comes from. While it is `null`, the
-  /// default, calls carry no token, even when a user is signed in.
+  /// default, calls carry no token, even when a user is signed in, and debug
+  /// builds warn once.
   ///
   /// This package does not depend on `firebase_auth`. An app that uses it sets:
   ///
@@ -125,8 +127,13 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
       const {'localhost', '127.0.0.1', '::1'}.contains(url.host);
 
   Future<String?> _idToken() async {
+    final source = CloudFunctionsRest.idTokenSource;
+    if (source == null) {
+      warnOfMissingSource();
+      return null;
+    }
     try {
-      return await CloudFunctionsRest.idTokenSource?.call(_functions.app!);
+      return await source(_functions.app!);
     } on FirebaseException catch (error, stackTrace) {
       _fail(
         error.code == 'network-request-failed'

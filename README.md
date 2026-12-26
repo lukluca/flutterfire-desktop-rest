@@ -25,14 +25,14 @@ dependencies:
 ```
 
 - **Options:** on Linux `Firebase.initializeApp` needs its `options`. The FlutterFire CLI does not generate any for Linux; those of the Web or Windows app work.
-- **ID token:** calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call. `cloud_functions_rest` does not depend on `firebase_auth`, so an app that only uses Functions does not get it. Where `firebase_auth` has an implementation (Windows, today), use its current user:
+- **ID token:** calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call; a debug build prints a warning if it is not. `cloud_functions_rest` does not depend on `firebase_auth`, so an app that only uses Functions does not get it. Where `firebase_auth` has an implementation (Windows, today), use its current user:
 
   ```dart
   CloudFunctionsRest.idTokenSource = (app) async =>
       await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
   ```
 
-  Elsewhere (Linux, today), return a token obtained another way.
+  Elsewhere (Linux, today), return a token obtained another way. An app that signs nobody in can set `(_) async => null` to silence the warning.
 
 ## Limits
 

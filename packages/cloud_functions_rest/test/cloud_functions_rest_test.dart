@@ -5,6 +5,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart'
     show FirebaseFunctionsPlatform;
 import 'package:cloud_functions_rest/cloud_functions_rest.dart';
+import 'package:cloud_functions_rest/src/missing_source_warning.dart';
 import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
@@ -249,6 +250,35 @@ void main() {
         expect(requests, isEmpty);
       });
     }
+  });
+
+  group('the warning about a missing source', () {
+    late List<String?> printed;
+
+    setUp(() {
+      warnedOfMissingSource = false;
+      printed = [];
+      final original = debugPrint;
+      debugPrint = (message, {wrapWidth}) => printed.add(message);
+      addTearDown(() => debugPrint = original);
+    });
+
+    test('is printed once, and the calls still go out', () async {
+      await functions.httpsCallable('greet').call<void>();
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(printed.single, contains('CloudFunctionsRest.idTokenSource'));
+      expect(requests, hasLength(2));
+      expect(requests.first.headers, isNot(contains('Authorization')));
+    });
+
+    test('is not printed when a source is set', () async {
+      CloudFunctionsRest.idTokenSource = (_) async => null;
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(printed, isEmpty);
+    });
   });
 
   group('the answer', () {

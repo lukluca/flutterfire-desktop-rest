@@ -51,6 +51,9 @@ flutter analyze
 tool/with-emulators.sh bash ../tool/emulator-tests.sh
 tool/with-emulators.sh bash ../tool/smoke-test.sh linux     # on Linux
 tool/with-emulators.sh bash ../tool/smoke-test.sh windows   # on Windows
+
+# With the minimum Flutter version of the packages in PATH, instead of the one in .fvmrc:
+tool/minimum-version.sh test
 ```
 
 The smoke test builds [`smoke_app`](smoke_app), a real desktop app with the packages. CI runs everything on every push.

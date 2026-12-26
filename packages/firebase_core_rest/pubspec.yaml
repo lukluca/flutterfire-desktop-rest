@@ -1,0 +1,27 @@
+name: firebase_core_rest
+description: "firebase_core for Linux in pure Dart: it keeps the Firebase options, with no native SDK."
+version: 0.1.0
+publish_to: none
+repository: https://github.com/lukluca/flutterfire-desktop-rest
+resolution: workspace
+
+environment:
+  sdk: ^3.12.0
+  flutter: ">=3.44.0"
+
+dependencies:
+  firebase_core_platform_interface: ^8.1.1
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  firebase_core: ^5.2.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  plugin:
+    implements: firebase_core
+    platforms:
+      linux:
+        dartPluginClass: FirebaseCoreRest

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart'
@@ -394,20 +395,74 @@ void main() {
     expect(error.code, 'unavailable');
   });
 
-  test('a call over its timeout is deadline-exceeded', () async {
-    answer = (_) => Completer<http.Response>().future;
-
-    final error = await failureOf(
+  group('a call over its timeout', () {
+    Future<FirebaseFunctionsException> timeOut() => failureOf(
       functions
           .httpsCallable(
             'greet',
             options: HttpsCallableOptions(
-              timeout: const Duration(milliseconds: 20),
+              timeout: const Duration(milliseconds: 200),
             ),
           )
           .call<void>(),
     );
 
-    expect(error.code, 'deadline-exceeded');
+    test('is deadline-exceeded', () async {
+      answer = (_) => Completer<http.Response>().future;
+
+      expect((await timeOut()).code, 'deadline-exceeded');
+    });
+
+    test('while the ID token is read sends nothing afterwards', () async {
+      final token = Completer<String?>();
+      CloudFunctionsRest.idTokenSource = (_) => token.future;
+
+      expect((await timeOut()).code, 'deadline-exceeded');
+      token.complete('id-token');
+      await pumpEventQueue();
+
+      expect(requests, isEmpty);
+    });
+
+    for (final (name, partialAnswer) in [
+      ('before the answer', ''),
+      (
+        'in the middle of the answer',
+        'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{',
+      ),
+    ]) {
+      test('$name closes the connection', () async {
+        final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+        final received = Completer<void>();
+        final closed = Completer<void>();
+        server.listen((socket) {
+          addTearDown(socket.destroy);
+          socket.listen(
+            (_) {
+              if (received.isCompleted) return;
+              received.complete();
+              socket.write(partialAnswer);
+            },
+            onDone: closed.complete,
+            // A reset is a closed connection too.
+            onError: (_) => closed.complete(),
+            cancelOnError: true,
+          );
+        });
+        final client = http.Client();
+        addTearDown(client.close);
+        FirebaseFunctionsPlatform.instance = CloudFunctionsRest(client: client);
+        functions = FirebaseFunctions.instanceFor(
+          app: functions.app,
+          region: 'us-east1',
+        )..useFunctionsEmulator('127.0.0.1', server.port);
+
+        expect((await timeOut()).code, 'deadline-exceeded');
+
+        expect(received.isCompleted, isTrue);
+        await closed.future.timeout(const Duration(seconds: 2));
+      });
+    }
   });
 }

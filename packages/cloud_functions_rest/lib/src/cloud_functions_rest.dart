@@ -77,22 +77,31 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
 
   @override
   Future<dynamic> call([dynamic parameters]) async {
+    final timedOut = Completer<void>();
     try {
-      return await _send(parameters as Object?).timeout(options.timeout);
+      return await _send(
+        parameters as Object?,
+        timedOut,
+      ).timeout(options.timeout);
     } on TimeoutException catch (_, stackTrace) {
+      // `timeout` only stops waiting: this closes the connection.
+      timedOut.complete();
       _fail('deadline-exceeded', 'The call timed out.', stackTrace);
     }
   }
 
-  Future<Object?> _send(Object? parameters) async {
+  Future<Object?> _send(Object? parameters, Completer<void> timedOut) async {
     final url = _url();
-    final request = http.Request('POST', url)
-      // A redirect would carry the token to another address.
-      ..followRedirects = false
-      ..headers['Content-Type'] = 'application/json'
-      ..body = jsonEncode({'data': encodeCallableValue(parameters)});
+    final request =
+        http.AbortableRequest('POST', url, abortTrigger: timedOut.future)
+          // A redirect would carry the token to another address.
+          ..followRedirects = false
+          ..headers['Content-Type'] = 'application/json'
+          ..body = jsonEncode({'data': encodeCallableValue(parameters)});
     final token = _mayCarryToken(url) ? await _idToken() : null;
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
+    // The caller already has its error: the function must not run after it.
+    if (timedOut.isCompleted) return null;
 
     final http.Response response;
     try {

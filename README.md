@@ -62,3 +62,17 @@ tool/minimum-version.sh test
 ```
 
 The smoke test builds [`smoke_app`](smoke_app), a real desktop app with the packages. CI runs everything on every push.
+
+## Releases
+
+Each package has its own version and tag. To publish one:
+
+1. In a pull request, raise the `version` in its `pubspec.yaml` and describe it in its `CHANGELOG.md`.
+2. Once it is merged and CI is green on `main`, push the tag `<package>-v<version>` on that commit:
+
+   ```bash
+   git tag firebase_core_desktop_rest-v0.2.0
+   git push origin firebase_core_desktop_rest-v0.2.0
+   ```
+
+GitHub Actions then publishes it on pub.dev, with no stored password. When one package needs the new version of the other, publish that one first.

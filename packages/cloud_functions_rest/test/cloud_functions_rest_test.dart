@@ -7,6 +7,7 @@ import 'package:cloud_functions_platform_interface/cloud_functions_platform_inte
     show FirebaseFunctionsPlatform;
 import 'package:cloud_functions_rest/cloud_functions_rest.dart';
 import 'package:cloud_functions_rest/src/missing_source_warning.dart';
+import 'package:cloud_functions_rest/src/withheld_token_warning.dart';
 import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
@@ -307,6 +308,61 @@ void main() {
 
     test('is not printed when a source is set', () async {
       CloudFunctionsRest.idTokenSource = (_) async => null;
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(printed, isEmpty);
+    });
+  });
+
+  group('the warning about a withheld token', () {
+    late List<String?> printed;
+
+    setUp(() {
+      warnedOfWithheldToken = false;
+      printed = [];
+      final original = debugPrint;
+      debugPrint = (message, {wrapWidth}) => printed.add(message);
+      addTearDown(() => debugPrint = original);
+      CloudFunctionsRest.idTokenSource = (_) async => 'id-token';
+    });
+
+    test('is printed once, and the calls still go out', () async {
+      functions.useFunctionsEmulator('192.168.1.10', 5001);
+
+      await functions.httpsCallable('greet').call<void>();
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(
+        printed.single,
+        allOf(
+          contains('192.168.1.10'),
+          contains('allowInsecureTokenAttachment'),
+        ),
+      );
+      expect(requests, hasLength(2));
+      expect(requests.first.headers, isNot(contains('Authorization')));
+    });
+
+    test('is not printed when the token is sent', () async {
+      await functions.httpsCallable('greet').call<void>();
+      functions.useFunctionsEmulator('127.0.0.1', 5001);
+      await functions.httpsCallable('greet').call<void>();
+      functions
+        ..useFunctionsEmulator('192.168.1.10', 5001)
+        ..allowInsecureTokenAttachment = true;
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(printed, isEmpty);
+      expect(
+        requests.map((request) => request.headers['Authorization']),
+        everyElement('Bearer id-token'),
+      );
+    });
+
+    test('is not printed when no source is set', () async {
+      CloudFunctionsRest.idTokenSource = null;
+      functions.useFunctionsEmulator('192.168.1.10', 5001);
 
       await functions.httpsCallable('greet').call<void>();
 

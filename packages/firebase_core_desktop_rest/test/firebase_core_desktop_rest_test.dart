@@ -1,7 +1,7 @@
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_desktop_rest/firebase_core_desktop_rest.dart';
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
     show FirebasePlatform;
-import 'package:firebase_core_rest/firebase_core_rest.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 FirebaseOptions _options({

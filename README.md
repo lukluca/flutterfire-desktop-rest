@@ -2,36 +2,28 @@
 
 [FlutterFire](https://firebase.flutter.dev) on the desktop platforms the official plugins do not cover, in pure Dart over the Firebase REST APIs. An app keeps using `Firebase`, `FirebaseFunctions` and so on: these packages plug in below them, through the official platform interfaces.
 
-Unofficial: not made or endorsed by Google. Work in progress, not published on pub.dev.
+Unofficial: not made or endorsed by Google. Work in progress.
 
 | Package | Implements | Linux | Windows |
 | --- | --- | :-: | :-: |
-| [`firebase_core_rest`](packages/firebase_core_rest) | `firebase_core` | yes | no, use the official plugin |
-| [`cloud_functions_rest`](packages/cloud_functions_rest) | `cloud_functions` | yes | yes |
+| [`firebase_core_desktop_rest`](packages/firebase_core_desktop_rest) | `firebase_core` | yes | no, use the official plugin |
+| [`cloud_functions_desktop_rest`](packages/cloud_functions_desktop_rest) | `cloud_functions` | yes | yes |
 | Authentication | `firebase_auth` | planned | planned, optional |
 | Firestore | `cloud_firestore` | planned | no, use the official plugin |
 
 ## Use
 
-Add the packages next to the official ones, pinned to a commit. Flutter registers them by itself on the platforms of the table.
+Add the packages next to the official ones. Flutter registers them by itself on the platforms of the table.
 
 ```yaml
 dependencies:
-  firebase_core_rest: # needed on Linux
-    git:
-      url: https://github.com/lukluca/flutterfire-desktop-rest
-      ref: <commit>
-      path: packages/firebase_core_rest
-  cloud_functions_rest:
-    git:
-      url: https://github.com/lukluca/flutterfire-desktop-rest
-      ref: <commit>
-      path: packages/cloud_functions_rest
+  firebase_core_desktop_rest: ^0.1.0 # needed on Linux
+  cloud_functions_desktop_rest: ^0.1.0
 ```
 
-- **Core:** Linux needs `firebase_core_rest`; without it `Firebase.initializeApp` fails with a `channel-error`. Windows uses the official `firebase_core`, so an app that does not target Linux can leave it out.
+- **Core:** Linux needs `firebase_core_desktop_rest`; without it `Firebase.initializeApp` fails with a `channel-error`. Windows uses the official `firebase_core`, so an app that does not target Linux can leave it out.
 - **Options:** on Linux `Firebase.initializeApp` needs its `options`. The FlutterFire CLI does not generate any for Linux; those of the Web or Windows app work.
-- **ID token:** calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call; a debug build prints a warning if it is not. `cloud_functions_rest` does not depend on `firebase_auth`, so an app that only uses Functions does not get it. Where `firebase_auth` has an implementation (Windows, today), use its current user:
+- **ID token:** calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call; a debug build prints a warning if it is not. `cloud_functions_desktop_rest` does not depend on `firebase_auth`, so an app that only uses Functions does not get it. Where `firebase_auth` has an implementation (Windows, today), use its current user:
 
   ```dart
   CloudFunctionsRest.idTokenSource = (app) async =>
@@ -52,8 +44,8 @@ dependencies:
 ```bash
 flutter pub get
 flutter analyze
-(cd packages/firebase_core_rest && flutter test)
-(cd packages/cloud_functions_rest && flutter test)
+(cd packages/firebase_core_desktop_rest && flutter test)
+(cd packages/cloud_functions_desktop_rest && flutter test)
 
 # With the Auth and Functions emulators (Firebase CLI and Node 22):
 tool/with-emulators.sh bash ../tool/emulator-tests.sh

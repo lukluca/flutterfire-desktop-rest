@@ -1,6 +1,6 @@
-# firebase_core_rest
+# firebase_core_desktop_rest
 
-[`firebase_core`](https://pub.dev/packages/firebase_core) for Linux in pure Dart. It keeps the Firebase apps and their options in memory, with no native SDK, for the packages that build on them, such as [`cloud_functions_rest`](https://github.com/lukluca/flutterfire-desktop-rest/tree/main/packages/cloud_functions_rest).
+[`firebase_core`](https://pub.dev/packages/firebase_core) for Linux in pure Dart. It keeps the Firebase apps and their options in memory, with no native SDK, for the packages that build on them, such as [`cloud_functions_desktop_rest`](https://pub.dev/packages/cloud_functions_desktop_rest).
 
 Unofficial: not made or endorsed by Google. Part of [flutterfire-desktop-rest](https://github.com/lukluca/flutterfire-desktop-rest).
 
@@ -12,16 +12,12 @@ Unofficial: not made or endorsed by Google. Part of [flutterfire-desktop-rest](h
 
 ## Setup
 
-Add the package next to `firebase_core`, pinned to a commit. Flutter registers it by itself on Linux.
+Add the package next to `firebase_core`. Flutter registers it by itself on Linux.
 
 ```yaml
 dependencies:
   firebase_core: ^5.2.0
-  firebase_core_rest:
-    git:
-      url: https://github.com/lukluca/flutterfire-desktop-rest
-      ref: <commit>
-      path: packages/firebase_core_rest
+  firebase_core_desktop_rest: ^0.1.0
 ```
 
 Then use `Firebase` as usual, always passing the `options`:

@@ -38,3 +38,8 @@ smoke_app/*
 !smoke_app/pubspec.yaml
 !smoke_app/lib/
 !smoke_app/integration_test/
+
+# Made by flutter create in the examples
+packages/*/example/*
+!packages/*/example/pubspec.yaml
+!packages/*/example/lib/

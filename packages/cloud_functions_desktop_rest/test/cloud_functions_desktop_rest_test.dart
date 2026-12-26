@@ -337,6 +337,15 @@ void main() {
       expect(requests.first.headers, isNot(contains('Authorization')));
     });
 
+    test('is printed for an address that may not carry a token', () async {
+      functions.useFunctionsEmulator('192.168.1.10', 5001);
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(printed.single, contains('CloudFunctionsRest.idTokenSource'));
+      expect(requests, hasLength(1));
+    });
+
     test('is not printed when a source is set', () async {
       CloudFunctionsRest.idTokenSource = (_) async => null;
 
@@ -397,7 +406,7 @@ void main() {
 
       await functions.httpsCallable('greet').call<void>();
 
-      expect(printed, isEmpty);
+      expect(warnedOfWithheldToken, isFalse);
     });
   });
 

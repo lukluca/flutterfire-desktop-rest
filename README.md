@@ -44,7 +44,7 @@ dependencies:
 
 - **App Check:** no token is sent, because neither platform has an attestation provider. A function that enforces App Check refuses these calls.
 - **Streaming callables** are not implemented.
-- **Large unsigned integers:** a `UInt64Value` above 9223372036854775807, the largest Dart `int`, is returned as a `BigInt`; smaller ones are an `int`.
+- **Large unsigned integers:** a `UInt64Value` above 9223372036854775807, the largest Dart `int`, is returned as a `BigInt`; smaller ones are an `int`. A `BigInt` can be received but not sent: `cloud_functions` does not accept it as a parameter, so send it as a `String`.
 - **Tokens over plain HTTP** are sent only to this machine (the emulator), unless `allowInsecureTokenAttachment` is set; a debug build prints a warning when it holds one back.
 
 ## Tests

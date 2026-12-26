@@ -5,6 +5,7 @@ environment:
   sdk: ^3.12.0
 
 workspace:
+  - packages/cloud_functions_rest
   - packages/firebase_core_rest
 
 dev_dependencies:

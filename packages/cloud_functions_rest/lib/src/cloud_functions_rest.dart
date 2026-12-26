@@ -1,0 +1,193 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart';
+import 'package:cloud_functions_rest/src/callable_codec.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:http/http.dart' as http;
+
+/// Returns the ID token of the user signed in to an app, `null` when nobody is.
+typedef IdTokenSource = Future<String?> Function(FirebaseApp app);
+
+/// A [FirebaseFunctionsPlatform] that calls the functions over HTTPS.
+///
+/// Not supported: App Check tokens (neither platform has an attestation
+/// provider) and streaming.
+class CloudFunctionsRest extends FirebaseFunctionsPlatform {
+  /// Creates the implementation; [client] replaces the HTTP client in tests.
+  CloudFunctionsRest({
+    FirebaseApp? app,
+    String region = 'us-central1',
+    http.Client? client,
+  }) : _client = client ?? http.Client(),
+       super(app, region);
+
+  /// Makes this the implementation `FirebaseFunctions` uses. Called by
+  /// Flutter's generated plugin registrant.
+  static void registerWith() {
+    FirebaseFunctionsPlatform.instance = CloudFunctionsRest();
+  }
+
+  /// Where the ID token sent with each call comes from: `FirebaseAuth`. On a
+  /// platform with no `firebase_auth` implementation, replace it.
+  static IdTokenSource idTokenSource = firebaseAuthIdToken;
+
+  /// The ID token of `FirebaseAuth`'s current user.
+  static Future<String?> firebaseAuthIdToken(FirebaseApp app) async =>
+      await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
+
+  final http.Client _client;
+
+  @override
+  FirebaseFunctionsPlatform delegateFor({
+    required String region,
+    FirebaseApp? app,
+  }) => CloudFunctionsRest(app: app, region: region, client: _client);
+
+  @override
+  HttpsCallablePlatform httpsCallable(
+    String? origin,
+    String name,
+    HttpsCallableOptions options,
+  ) => _RestHttpsCallable(this, origin, name, options, null);
+
+  @override
+  HttpsCallablePlatform httpsCallableWithUri(
+    String? origin,
+    Uri uri,
+    HttpsCallableOptions options,
+  ) => _RestHttpsCallable(this, origin, null, options, uri);
+}
+
+class _RestHttpsCallable extends HttpsCallablePlatform {
+  _RestHttpsCallable(
+    CloudFunctionsRest super.functions,
+    super.origin,
+    super.name,
+    super.options,
+    super.uri,
+  ) : _functions = functions;
+
+  final CloudFunctionsRest _functions;
+
+  @override
+  Future<dynamic> call([dynamic parameters]) async {
+    try {
+      return await _send(parameters as Object?).timeout(options.timeout);
+    } on TimeoutException catch (_, stackTrace) {
+      _fail('deadline-exceeded', 'The call timed out.', stackTrace);
+    }
+  }
+
+  Future<Object?> _send(Object? parameters) async {
+    final url = _url();
+    final request = http.Request('POST', url)
+      // A redirect would carry the token to another address.
+      ..followRedirects = false
+      ..headers['Content-Type'] = 'application/json'
+      ..body = jsonEncode({'data': encodeCallableValue(parameters)});
+    final token = _mayCarryToken(url) ? await _idToken() : null;
+    if (token != null) request.headers['Authorization'] = 'Bearer $token';
+
+    final http.Response response;
+    try {
+      response = await http.Response.fromStream(
+        await _functions._client.send(request),
+      );
+    } on Exception catch (error, stackTrace) {
+      _fail(
+        'unavailable',
+        'The function could not be reached: $error',
+        stackTrace,
+      );
+    }
+    return _resultOf(response);
+  }
+
+  Uri _url() {
+    final uri = this.uri;
+    if (uri != null) return uri;
+    final project = _functions.app!.options.projectId;
+    final region = _functions.region;
+    final origin = this.origin;
+    return origin == null
+        ? Uri.https('$region-$project.cloudfunctions.net', '/$name')
+        : Uri.parse('$origin/$project/$region/$name');
+  }
+
+  /// A token goes out over HTTPS, or to this machine (the emulator).
+  bool _mayCarryToken(Uri url) =>
+      url.isScheme('https') ||
+      functions.allowInsecureTokenAttachment ||
+      const {'localhost', '127.0.0.1', '::1'}.contains(url.host);
+
+  Future<String?> _idToken() async {
+    try {
+      return await CloudFunctionsRest.idTokenSource(_functions.app!);
+    } on FirebaseException catch (error, stackTrace) {
+      _fail(
+        error.code == 'network-request-failed'
+            ? 'unavailable'
+            : 'unauthenticated',
+        'The ID token could not be read: ${error.code}',
+        stackTrace,
+      );
+    }
+  }
+
+  Object? _resultOf(http.Response response) {
+    final body = _bodyOf(response);
+    final error = body?['error'];
+    if (error is Map<String, Object?>) {
+      final code = codeForErrorStatus(error['status']) ?? 'internal';
+      final message = error['message'];
+      _fail(
+        code,
+        message is String ? message : code,
+        StackTrace.current,
+        details: _decoded(error['details']),
+      );
+    }
+    if (response.statusCode != 200) {
+      final code = codeForHttpStatus(response.statusCode);
+      _fail(code, code, StackTrace.current);
+    }
+    if (body == null || !body.containsKey('result')) {
+      _fail('internal', 'The response has no result.', StackTrace.current);
+    }
+    return _decoded(body['result']);
+  }
+
+  Map<String, Object?>? _bodyOf(http.Response response) {
+    try {
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      return body is Map<String, Object?> ? body : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Object? _decoded(Object? value) {
+    try {
+      return decodeCallableValue(value);
+    } on FormatException catch (_, stackTrace) {
+      _fail('internal', 'The response cannot be read.', stackTrace);
+    }
+  }
+}
+
+Never _fail(
+  String code,
+  String message,
+  StackTrace stackTrace, {
+  Object? details,
+}) => Error.throwWithStackTrace(
+  FirebaseFunctionsException(
+    code: code,
+    message: message,
+    details: details,
+    stackTrace: stackTrace,
+  ),
+  stackTrace,
+);

@@ -1,0 +1,371 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart'
+    show FirebaseFunctionsPlatform;
+import 'package:cloud_functions_rest/cloud_functions_rest.dart';
+import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
+    show FirebasePlatform;
+import 'package:firebase_core_rest/firebase_core_rest.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+import 'fake_auth.dart';
+
+// The package does not run in a browser.
+// ignore_for_file: avoid_js_rounded_ints
+
+const _region = 'europe-west1';
+var _appCount = 0;
+
+void main() {
+  late List<http.Request> requests;
+  late Future<http.Response> Function(http.Request) answer;
+  late FirebaseFunctions functions;
+  late FakeAuthPlatform auth;
+
+  http.Response json(Object? body, [int status = 200]) => http.Response.bytes(
+    utf8.encode(jsonEncode(body)),
+    status,
+    headers: {'content-type': 'application/json'},
+  );
+
+  setUp(() async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    requests = [];
+    answer = (_) async => json({'result': null});
+    FirebaseCoreRest.registerWith();
+    Firebase.delegatePackingProperty = FirebasePlatform.instance;
+    // `FirebaseFunctions` caches its instances by app name.
+    final app = await Firebase.initializeApp(
+      name: 'app-${_appCount++}',
+      options: const FirebaseOptions(
+        apiKey: 'key',
+        appId: 'app',
+        messagingSenderId: '0',
+        projectId: 'demo-project',
+      ),
+    );
+    FirebaseFunctionsPlatform.instance = CloudFunctionsRest(
+      client: MockClient((request) {
+        requests.add(request);
+        return answer(request);
+      }),
+    );
+    auth = FakeAuthPlatform.install();
+    functions = FirebaseFunctions.instanceFor(app: app, region: _region);
+  });
+
+  tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
+    CloudFunctionsRest.idTokenSource = CloudFunctionsRest.firebaseAuthIdToken;
+  });
+
+  Future<FirebaseFunctionsException> failureOf(Future<Object?> call) async {
+    try {
+      await call;
+    } on FirebaseFunctionsException catch (error) {
+      return error;
+    }
+    fail('The call did not fail.');
+  }
+
+  test('registerWith installs the implementation', () {
+    CloudFunctionsRest.registerWith();
+
+    expect(FirebaseFunctionsPlatform.instance, isA<CloudFunctionsRest>());
+  });
+
+  group('the request', () {
+    test('goes to the function of the project and region, with the data in '
+        'the envelope', () async {
+      await functions.httpsCallable('greet').call<void>({'name': 'Ada'});
+
+      final request = requests.single;
+      expect(request.method, 'POST');
+      expect(
+        '${request.url}',
+        'https://europe-west1-demo-project.cloudfunctions.net/greet',
+      );
+      expect(jsonDecode(request.body), {
+        'data': {'name': 'Ada'},
+      });
+      expect(request.headers['Content-Type'], startsWith('application/json'));
+      expect(request.followRedirects, isFalse);
+    });
+
+    test('without arguments sends null data', () async {
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(jsonDecode(requests.single.body), {'data': null});
+    });
+
+    test('goes to the emulator when one is set', () async {
+      functions.useFunctionsEmulator('localhost', 5001);
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(
+        '${requests.single.url}',
+        'http://localhost:5001/demo-project/europe-west1/greet',
+      );
+    });
+
+    test('goes to an explicit address', () async {
+      await functions
+          .httpsCallableFromUrl('https://greet.example.com/')
+          .call<void>();
+
+      expect('${requests.single.url}', 'https://greet.example.com/');
+    });
+
+    test('an integer JSON cannot carry travels as a typed string', () async {
+      const big = 9007199254740993;
+      await functions.httpsCallable('greet').call<void>({
+        'list': [1, big, -big],
+      });
+
+      expect(jsonDecode(requests.single.body), {
+        'data': {
+          'list': [
+            1,
+            {
+              '@type': 'type.googleapis.com/google.protobuf.Int64Value',
+              'value': '$big',
+            },
+            {
+              '@type': 'type.googleapis.com/google.protobuf.Int64Value',
+              'value': '-$big',
+            },
+          ],
+        },
+      });
+    });
+  });
+
+  group('the ID token', () {
+    setUp(() => auth.signIn(() async => 'id-token'));
+
+    test("of FirebaseAuth's user of the same app is sent over HTTPS", () async {
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.single.headers['Authorization'], 'Bearer id-token');
+      expect(auth.askedFor, [functions.app.name]);
+    });
+
+    test('is read again at every call, so a renewed one is used', () async {
+      var reads = 0;
+      auth.signIn(() async => 'token-${++reads}');
+
+      await functions.httpsCallable('greet').call<void>();
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(
+        [for (final request in requests) request.headers['Authorization']],
+        ['Bearer token-1', 'Bearer token-2'],
+      );
+    });
+
+    test('is no longer sent after a sign-out', () async {
+      await functions.httpsCallable('greet').call<void>();
+      auth.currentUser = null;
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.last.headers, isNot(contains('Authorization')));
+    });
+
+    test('comes from another source when one is set', () async {
+      CloudFunctionsRest.idTokenSource = (_) async => 'other-token';
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.single.headers['Authorization'], 'Bearer other-token');
+      expect(auth.askedFor, isEmpty);
+    });
+
+    test('is left out when nobody is signed in', () async {
+      auth.currentUser = null;
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.single.headers, isNot(contains('Authorization')));
+    });
+
+    test('is sent to an emulator on this machine', () async {
+      functions.useFunctionsEmulator('127.0.0.1', 5001);
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.single.headers['Authorization'], 'Bearer id-token');
+    });
+
+    test('is not sent in the clear to another machine', () async {
+      functions.useFunctionsEmulator('192.168.1.10', 5001);
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.single.headers, isNot(contains('Authorization')));
+    });
+
+    test('is sent in the clear to another machine when allowed', () async {
+      functions
+        ..useFunctionsEmulator('192.168.1.10', 5001)
+        ..allowInsecureTokenAttachment = true;
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.single.headers['Authorization'], 'Bearer id-token');
+    });
+
+    for (final (authCode, code) in [
+      ('network-request-failed', 'unavailable'),
+      ('user-token-expired', 'unauthenticated'),
+    ]) {
+      test('that fails with $authCode is $code, and nothing is sent', () async {
+        auth.signIn(() async => throw FirebaseAuthException(code: authCode));
+
+        final error = await failureOf(
+          functions.httpsCallable('greet').call<void>(),
+        );
+
+        expect(error.code, code);
+        expect(requests, isEmpty);
+      });
+    }
+  });
+
+  group('the answer', () {
+    test('is the result, readable with the types the plugin gives', () async {
+      answer = (_) async => json({
+        'result': {
+          'codes': ['è', 'b'],
+          'big': {
+            '@type': 'type.googleapis.com/google.protobuf.Int64Value',
+            'value': '9007199254740993',
+          },
+        },
+      });
+
+      final result = await functions
+          .httpsCallable('greet')
+          .call<Map<Object?, Object?>>();
+
+      expect(result.data, {
+        'codes': ['è', 'b'],
+        'big': 9007199254740993,
+      });
+    });
+
+    test('with an error carries its code, message and details', () async {
+      answer = (_) async => json({
+        'error': {
+          'status': 'FAILED_PRECONDITION',
+          'message': 'Sign in again.',
+          'details': {'reason': 'recent-sign-in-required'},
+        },
+      }, 400);
+
+      final error = await failureOf(
+        functions.httpsCallable('greet').call<void>(),
+      );
+
+      expect(error.code, 'failed-precondition');
+      expect(error.message, 'Sign in again.');
+      expect(error.details, {'reason': 'recent-sign-in-required'});
+    });
+
+    test('with an error of an unknown status is internal', () async {
+      answer = (_) async => json({
+        'error': {'status': 'NEW_STATUS'},
+      }, 500);
+
+      final error = await failureOf(
+        functions.httpsCallable('greet').call<void>(),
+      );
+
+      expect((error.code, error.message), ('internal', 'internal'));
+    });
+
+    const statuses = {
+      302: 'unknown',
+      400: 'invalid-argument',
+      401: 'unauthenticated',
+      403: 'permission-denied',
+      404: 'not-found',
+      409: 'aborted',
+      429: 'resource-exhausted',
+      499: 'cancelled',
+      500: 'internal',
+      501: 'unimplemented',
+      503: 'unavailable',
+      504: 'deadline-exceeded',
+    };
+    for (final MapEntry(key: status, value: code) in statuses.entries) {
+      test('$status with a page that is not JSON is $code', () async {
+        answer = (_) async => http.Response('<html></html>', status);
+
+        final error = await failureOf(
+          functions.httpsCallable('greet').call<void>(),
+        );
+
+        expect(error.code, code);
+      });
+    }
+
+    for (final (name, body) in [
+      ('no result', <String, Object?>{}),
+      ('a list', <Object?>[]),
+      (
+        'an integer that is not one',
+        {
+          'result': {
+            '@type': 'type.googleapis.com/google.protobuf.Int64Value',
+            'value': 'x',
+          },
+        },
+      ),
+    ]) {
+      test('200 with $name is internal', () async {
+        answer = (_) async => json(body);
+
+        final error = await failureOf(
+          functions.httpsCallable('greet').call<void>(),
+        );
+
+        expect(error.code, 'internal');
+      });
+    }
+  });
+
+  test('a server that cannot be reached is unavailable', () async {
+    answer = (_) async => throw http.ClientException('refused');
+
+    final error = await failureOf(
+      functions.httpsCallable('greet').call<void>(),
+    );
+
+    expect(error.code, 'unavailable');
+  });
+
+  test('a call over its timeout is deadline-exceeded', () async {
+    answer = (_) => Completer<http.Response>().future;
+
+    final error = await failureOf(
+      functions
+          .httpsCallable(
+            'greet',
+            options: HttpsCallableOptions(
+              timeout: const Duration(milliseconds: 20),
+            ),
+          )
+          .call<void>(),
+    );
+
+    expect(error.code, 'deadline-exceeded');
+  });
+}

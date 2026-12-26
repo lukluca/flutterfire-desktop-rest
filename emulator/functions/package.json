@@ -1,0 +1,11 @@
+{
+  "name": "emulator-functions",
+  "description": "Callable functions the emulator tests call. Never deployed.",
+  "private": true,
+  "main": "index.js",
+  "engines": { "node": "22" },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.0.0"
+  }
+}

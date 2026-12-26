@@ -85,6 +85,37 @@ void main() {
     expect(FirebaseFunctionsPlatform.instance, isA<CloudFunctionsRest>());
   });
 
+  test('calls use the HttpOverrides set after registerWith, and share one '
+      'client', () async {
+    final previous = HttpOverrides.current;
+    addTearDown(() => HttpOverrides.global = previous);
+    // Lets the server and the client below be real ones.
+    HttpOverrides.global = null;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response.write('{"result": "hello"}');
+      await request.response.close();
+    });
+
+    // The order of an app: the plugin registrant, then `main()`.
+    CloudFunctionsRest.registerWith();
+    final overrides = _CountingHttpOverrides();
+    HttpOverrides.global = overrides;
+
+    for (final region in ['us-east1', 'us-west1']) {
+      final regional = FirebaseFunctions.instanceFor(
+        app: functions.app,
+        region: region,
+      )..useFunctionsEmulator('127.0.0.1', server.port);
+      final result = await regional.httpsCallable('greet').call<String>();
+      expect(result.data, 'hello');
+    }
+
+    expect(overrides.clients, hasLength(1));
+  });
+
   group('the request', () {
     test('goes to the function of the project and region, with the data in '
         'the envelope', () async {
@@ -637,4 +668,15 @@ void main() {
       });
     }
   });
+}
+
+class _CountingHttpOverrides extends HttpOverrides {
+  final clients = <HttpClient>[];
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    final client = super.createHttpClient(context);
+    clients.add(client);
+    return client;
+  }
 }

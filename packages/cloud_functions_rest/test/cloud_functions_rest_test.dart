@@ -382,6 +382,30 @@ void main() {
       expect(error.details, {'reason': 'recent-sign-in-required'});
     });
 
+    test('with an error whose details cannot be read keeps its code and '
+        'message', () async {
+      answer = (_) async => json({
+        'error': {
+          'status': 'FAILED_PRECONDITION',
+          'message': 'Sign in again.',
+          'details': {
+            'attempts': {
+              '@type': 'type.googleapis.com/google.protobuf.Int64Value',
+              'value': 'x',
+            },
+          },
+        },
+      }, 400);
+
+      final error = await failureOf(
+        functions.httpsCallable('greet').call<void>(),
+      );
+
+      expect(error.code, 'failed-precondition');
+      expect(error.message, 'Sign in again.');
+      expect(error.details, isNull);
+    });
+
     test('with an error of an unknown status is internal', () async {
       answer = (_) async => json({
         'error': {'status': 'NEW_STATUS'},

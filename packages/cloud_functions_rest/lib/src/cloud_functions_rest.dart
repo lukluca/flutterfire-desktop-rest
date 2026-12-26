@@ -180,7 +180,7 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
         code,
         message is String ? message : code,
         StackTrace.current,
-        details: _decoded(error['details']),
+        details: _detailsOf(error),
       );
     }
     if (response.statusCode != 200) {
@@ -191,6 +191,16 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
       _fail('internal', 'The response has no result.', StackTrace.current);
     }
     return _decoded(body['result']);
+  }
+
+  /// The details of [error], `null` when they cannot be read: its code and
+  /// message matter more.
+  Object? _detailsOf(Map<String, Object?> error) {
+    try {
+      return decodeCallableValue(error['details']);
+    } on FormatException {
+      return null;
+    }
   }
 
   Map<String, Object?>? _bodyOf(http.Response response) {

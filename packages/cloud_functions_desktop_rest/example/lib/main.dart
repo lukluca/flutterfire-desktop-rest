@@ -29,7 +29,7 @@ Future<void> main() async {
 /// Calls the function `hello` and shows its answer.
 class HelloPage extends StatefulWidget {
   /// Creates the page.
-  const HelloPage({super.key});
+  const new({super.key});
 
   @override
   State<HelloPage> createState() => _HelloPageState();

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart';
 import 'package:cloud_functions_rest/src/callable_codec.dart';
 import 'package:cloud_functions_rest/src/missing_source_warning.dart';
+import 'package:cloud_functions_rest/src/withheld_token_warning.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:http/http.dart' as http;
 
@@ -103,7 +104,14 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
           ..followRedirects = false
           ..headers['Content-Type'] = 'application/json'
           ..body = jsonEncode({'data': encodeCallableValue(parameters)});
-    final token = _mayCarryToken(url) ? await _idToken() : null;
+    final String? token;
+    if (_mayCarryToken(url)) {
+      token = await _idToken();
+    } else {
+      token = null;
+      // Without a source there is no token to hold back.
+      if (CloudFunctionsRest.idTokenSource != null) warnOfWithheldToken(url);
+    }
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
     // The caller already has its error: the function must not run after it.
     if (timedOut.isCompleted) return null;

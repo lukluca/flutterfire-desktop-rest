@@ -1,5 +1,10 @@
+import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuth;
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart';
 import 'package:firebase_core/firebase_core.dart';
+
+/// The `idTokenSource` the README gives to apps that use `firebase_auth`.
+Future<String?> firebaseAuthIdToken(FirebaseApp app) async =>
+    await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
 
 /// What `FirebaseAuth` talks to in the tests, in place of the native plugin:
 /// a session whose ID token is given by the test.

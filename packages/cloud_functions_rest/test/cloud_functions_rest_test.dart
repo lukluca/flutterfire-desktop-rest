@@ -6,11 +6,8 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart'
     show FirebaseFunctionsPlatform;
 import 'package:cloud_functions_rest/cloud_functions_rest.dart';
-import 'package:cloud_functions_rest/src/missing_auth_warning.dart';
+import 'package:cloud_functions_rest/src/missing_source_warning.dart';
 import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
-import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart'
-    show FirebaseAuthPlatform;
-import 'package:firebase_auth_platform_interface/src/method_channel/method_channel_firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
     show FirebasePlatform;
@@ -68,7 +65,7 @@ void main() {
 
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
-    CloudFunctionsRest.idTokenSource = CloudFunctionsRest.firebaseAuthIdToken;
+    CloudFunctionsRest.idTokenSource = null;
   });
 
   Future<FirebaseFunctionsException> failureOf(Future<Object?> call) async {
@@ -154,7 +151,19 @@ void main() {
   });
 
   group('the ID token', () {
-    setUp(() => auth.signIn(() async => 'id-token'));
+    setUp(() {
+      auth.signIn(() async => 'id-token');
+      CloudFunctionsRest.idTokenSource = firebaseAuthIdToken;
+    });
+
+    test('is not sent when no source is set', () async {
+      CloudFunctionsRest.idTokenSource = null;
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.single.headers, isNot(contains('Authorization')));
+      expect(auth.askedFor, isEmpty);
+    });
 
     test("of FirebaseAuth's user of the same app is sent over HTTPS", () async {
       await functions.httpsCallable('greet').call<void>();
@@ -244,20 +253,18 @@ void main() {
     }
   });
 
-  group('the warning about a missing firebase_auth', () {
+  group('the warning about a missing source', () {
     late List<String?> printed;
 
     setUp(() {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      warnedOfMissingAuth = false;
+      warnedOfMissingSource = false;
       printed = [];
       final original = debugPrint;
       debugPrint = (message, {wrapWidth}) => printed.add(message);
       addTearDown(() => debugPrint = original);
-      FirebaseAuthPlatform.instance = MethodChannelFirebaseAuth.instance;
     });
 
-    test('is printed once on Linux, and the calls still go out', () async {
+    test('is printed once, and the calls still go out', () async {
       await functions.httpsCallable('greet').call<void>();
       await functions.httpsCallable('greet').call<void>();
 
@@ -266,24 +273,8 @@ void main() {
       expect(requests.first.headers, isNot(contains('Authorization')));
     });
 
-    test('is not printed when another source is set', () async {
+    test('is not printed when a source is set', () async {
       CloudFunctionsRest.idTokenSource = (_) async => null;
-
-      await functions.httpsCallable('greet').call<void>();
-
-      expect(printed, isEmpty);
-    });
-
-    test('is not printed when an implementation is installed', () async {
-      FakeAuthPlatform.install();
-
-      await functions.httpsCallable('greet').call<void>();
-
-      expect(printed, isEmpty);
-    });
-
-    test('is not printed on Windows, which has the official plugin', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
 
       await functions.httpsCallable('greet').call<void>();
 
@@ -310,6 +301,34 @@ void main() {
       expect(result.data, {
         'codes': ['è', 'b'],
         'big': 9007199254740993,
+      });
+    });
+
+    test('has a BigInt only for an unsigned integer above int64', () async {
+      Map<String, String> uint64(String value) => {
+        '@type': 'type.googleapis.com/google.protobuf.UInt64Value',
+        'value': value,
+      };
+      answer = (_) async => json({
+        'result': {
+          'small': uint64('1'),
+          'maxInt64': uint64('9223372036854775807'),
+          'above': uint64('9223372036854775808'),
+          'maxUint64': uint64('18446744073709551615'),
+          'other': 'kept',
+        },
+      });
+
+      final result = await functions
+          .httpsCallable('greet')
+          .call<Map<Object?, Object?>>();
+
+      expect(result.data, {
+        'small': 1,
+        'maxInt64': 9223372036854775807,
+        'above': BigInt.parse('9223372036854775808'),
+        'maxUint64': BigInt.parse('18446744073709551615'),
+        'other': 'kept',
       });
     });
 
@@ -381,6 +400,33 @@ void main() {
           },
         },
       ),
+      (
+        'an Int64Value above int64',
+        {
+          'result': {
+            '@type': 'type.googleapis.com/google.protobuf.Int64Value',
+            'value': '9223372036854775808',
+          },
+        },
+      ),
+      (
+        'a UInt64Value above uint64',
+        {
+          'result': {
+            '@type': 'type.googleapis.com/google.protobuf.UInt64Value',
+            'value': '18446744073709551616',
+          },
+        },
+      ),
+      (
+        'a negative UInt64Value',
+        {
+          'result': {
+            '@type': 'type.googleapis.com/google.protobuf.UInt64Value',
+            'value': '-1',
+          },
+        },
+      ),
     ]) {
       test('200 with $name is internal', () async {
         answer = (_) async => json(body);
@@ -424,7 +470,7 @@ void main() {
 
     test('while the ID token is read sends nothing afterwards', () async {
       final token = Completer<String?>();
-      auth.signIn(() => token.future);
+      CloudFunctionsRest.idTokenSource = (_) => token.future;
 
       expect((await timeOut()).code, 'deadline-exceeded');
       token.complete('id-token');
@@ -441,6 +487,11 @@ void main() {
       ),
     ]) {
       test('$name closes the connection', () async {
+        // The Flutter test binding, once another test initializes it, answers
+        // every real request with a 400.
+        final overrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = overrides);
         final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(server.close);
         final received = Completer<void>();
@@ -459,10 +510,6 @@ void main() {
             cancelOnError: true,
           );
         });
-        // The test binding, once initialized, makes every client answer 400.
-        final overrides = HttpOverrides.current;
-        HttpOverrides.global = null;
-        addTearDown(() => HttpOverrides.global = overrides);
         final client = http.Client();
         addTearDown(client.close);
         FirebaseFunctionsPlatform.instance = CloudFunctionsRest(client: client);

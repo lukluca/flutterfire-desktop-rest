@@ -40,19 +40,18 @@ final result = await FirebaseFunctions.instance
 
 ### ID token
 
-Each call carries the ID token of `FirebaseAuth`'s current user. `firebase_auth` has no implementation on Linux, so there an app that signs users in must supply the token itself, before the first call:
+Calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call; a debug build prints a warning if it is not. This package does not depend on `firebase_auth`. Where that has an implementation (Windows, today), use its current user:
 
 ```dart
-if (Platform.isLinux) {
-  // `readIdToken` stands for your own code; `null` means nobody is signed in.
-  CloudFunctionsRest.idTokenSource = (app) => readIdToken();
-}
+CloudFunctionsRest.idTokenSource = (app) async =>
+    await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
 ```
 
-Otherwise the calls go out without a token, and a debug build prints a warning.
+Elsewhere (Linux, today), return a token obtained another way. An app that signs nobody in can set `(_) async => null` to silence the warning.
 
 ## Limits
 
 - **App Check:** no token is sent, because neither platform has an attestation provider. A function that enforces App Check refuses these calls.
 - **Streaming callables** are not implemented.
+- **Large unsigned integers:** a `UInt64Value` above 9223372036854775807, the largest Dart `int`, is returned as a `BigInt`; smaller ones are an `int`.
 - **Tokens over plain HTTP** are sent only to this machine (the emulator), unless `allowInsecureTokenAttachment` is set.

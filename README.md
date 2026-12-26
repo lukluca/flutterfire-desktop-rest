@@ -31,12 +31,20 @@ dependencies:
 
 - **Core:** Linux needs `firebase_core_rest`; without it `Firebase.initializeApp` fails with a `channel-error`. Windows uses the official `firebase_core`, so an app that does not target Linux can leave it out.
 - **Options:** on Linux `Firebase.initializeApp` needs its `options`. The FlutterFire CLI does not generate any for Linux; those of the Web or Windows app work.
-- **ID token:** each call carries the token of `FirebaseAuth`'s current user. Where `firebase_auth` has no implementation (Linux, today), set `CloudFunctionsRest.idTokenSource` before the first call; otherwise the calls go out without a token, and a debug build prints a warning.
+- **ID token:** calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call; a debug build prints a warning if it is not. `cloud_functions_rest` does not depend on `firebase_auth`, so an app that only uses Functions does not get it. Where `firebase_auth` has an implementation (Windows, today), use its current user:
+
+  ```dart
+  CloudFunctionsRest.idTokenSource = (app) async =>
+      await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
+  ```
+
+  Elsewhere (Linux, today), return a token obtained another way. An app that signs nobody in can set `(_) async => null` to silence the warning.
 
 ## Limits
 
 - **App Check:** no token is sent, because neither platform has an attestation provider. A function that enforces App Check refuses these calls.
 - **Streaming callables** are not implemented.
+- **Large unsigned integers:** a `UInt64Value` above 9223372036854775807, the largest Dart `int`, is returned as a `BigInt`; smaller ones are an `int`.
 - **Tokens over plain HTTP** are sent only to this machine (the emulator), unless `allowInsecureTokenAttachment` is set.
 
 ## Tests

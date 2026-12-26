@@ -1,0 +1,704 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_auth_desktop_rest/firebase_auth_desktop_rest.dart';
+import 'package:firebase_auth_desktop_rest/src/session_store.dart';
+import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart'
+    show ActionCodeInfoOperation, FirebaseAuthPlatform;
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_desktop_rest/firebase_core_desktop_rest.dart';
+import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
+    show FirebasePlatform;
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+var _appCount = 0;
+
+String _jwt(String uid, {String provider = 'password', int serial = 0}) {
+  String part(Object json) =>
+      base64Url.encode(utf8.encode(jsonEncode(json))).replaceAll('=', '');
+  final claims = {
+    'sub': uid,
+    'iat': 1000,
+    'exp': 4600,
+    'auth_time': 900,
+    'role': 'admin',
+    'serial': serial,
+    'firebase': {'sign_in_provider': provider},
+  };
+  return '${part({'alg': 'none'})}.${part(claims)}.';
+}
+
+Map<String, Object?> _tokens(
+  String uid, {
+  String provider = 'password',
+  int serial = 0,
+  int expiresIn = 3600,
+}) => {
+  'idToken': _jwt(uid, provider: provider, serial: serial),
+  'refreshToken': 'refresh-$uid-$serial',
+  'expiresIn': '$expiresIn',
+};
+
+Map<String, Object?> _error(String message) => {
+  'error': {'code': 400, 'message': message},
+};
+
+void main() {
+  late Directory sessions;
+  late List<http.Request> requests;
+  late Map<String, Object?> account;
+
+  /// The answers by the last part of the path; an `error` is an HTTP 400.
+  late Map<String, Object? Function(Map<String, Object?> body)> answers;
+  late FirebaseApp app;
+  late FirebaseAuth auth;
+
+  Future<http.Response> respond(http.Request request) async {
+    requests.add(request);
+    final method = request.url.path.split(RegExp('[:/]')).last;
+    final body = method == 'token'
+        ? request.bodyFields
+        : jsonDecode(request.body) as Map<String, Object?>;
+    final answer = answers[method]!(body);
+    if (answer is Exception) throw answer;
+    final failed = answer is Map && answer.containsKey('error');
+    return http.Response.bytes(
+      utf8.encode(answer is String ? answer : jsonEncode(answer)),
+      failed ? 400 : 200,
+    );
+  }
+
+  /// The app after a restart: only what is on the disk is left.
+  FirebaseAuth restarted() {
+    final platform = FirebaseAuthRest(
+      client: MockClient(respond),
+      sessions: sessions,
+    );
+    FirebaseAuthPlatform.instance = platform;
+    return FirebaseAuth.instanceFor(app: app);
+  }
+
+  Future<FirebaseAuth> restart() async {
+    await app.delete();
+    app = await Firebase.initializeApp(name: app.name, options: app.options);
+    return auth = restarted();
+  }
+
+  Map<String, Object?> bodyOf(String method) {
+    final request = requests.lastWhere((r) => r.url.path.endsWith(method));
+    return jsonDecode(request.body) as Map<String, Object?>;
+  }
+
+  int count(String method) =>
+      requests.where((r) => r.url.path.endsWith(method)).length;
+
+  Future<FirebaseAuthException> failureOf(Future<Object?> call) async {
+    try {
+      await call;
+    } on FirebaseAuthException catch (error) {
+      return error;
+    }
+    fail('The call did not fail.');
+  }
+
+  Future<User> signIn() async => (await auth.signInWithEmailAndPassword(
+    email: 'ada@example.com',
+    password: 'secret',
+  )).user!;
+
+  Iterable<File> files() =>
+      sessions.existsSync() ? sessions.listSync().whereType<File>() : const [];
+
+  setUp(() async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final temporary = Directory.systemTemp.createTempSync('auth_test');
+    addTearDown(() => temporary.deleteSync(recursive: true));
+    sessions = Directory('${temporary.path}/sessions');
+    requests = [];
+    account = {
+      'localId': 'ada',
+      'email': 'ada@example.com',
+      'emailVerified': true,
+      'displayName': 'Ada',
+      'passwordHash': 'hash',
+      'createdAt': '1000',
+      'lastLoginAt': '2000',
+      'providerUserInfo': [
+        {
+          'providerId': 'password',
+          'rawId': 'ada@example.com',
+          'email': 'ada@example.com',
+        },
+      ],
+    };
+    answers = {
+      'signInWithPassword': (_) => _tokens('ada'),
+      'lookup': (_) => {
+        'users': [account],
+      },
+    };
+    FirebaseCoreRest.registerWith();
+    Firebase.delegatePackingProperty = FirebasePlatform.instance;
+    app = await Firebase.initializeApp(
+      name: 'app-${_appCount++}',
+      options: const FirebaseOptions(
+        apiKey: 'key',
+        appId: 'app',
+        messagingSenderId: '0',
+        projectId: 'demo-project',
+      ),
+    );
+    auth = restarted();
+  });
+
+  group('sign in', () {
+    test('with a password gives the user and its profile', () async {
+      final credential = await auth.signInWithEmailAndPassword(
+        email: 'ada@example.com',
+        password: 'secret',
+      );
+
+      final request = requests.first;
+      expect(
+        request.url.toString(),
+        'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword'
+        '?key=key',
+      );
+      expect(bodyOf('signInWithPassword'), {
+        'email': 'ada@example.com',
+        'password': 'secret',
+        'returnSecureToken': true,
+      });
+      expect(credential.additionalUserInfo!.isNewUser, isFalse);
+      final user = auth.currentUser!;
+      expect(user.uid, 'ada');
+      expect(user.displayName, 'Ada');
+      expect(user.emailVerified, isTrue);
+      expect(user.isAnonymous, isFalse);
+      expect(user.metadata.creationTime!.millisecondsSinceEpoch, 1000);
+      expect(user.providerData.single.providerId, 'password');
+      expect(user.toString(), isNot(contains('refresh-ada')));
+    });
+
+    test('anonymously twice keeps the same user', () async {
+      account = {'localId': 'anon'};
+      answers['signUp'] = (_) => _tokens('anon', provider: 'anonymous');
+
+      final first = await auth.signInAnonymously();
+      final second = await auth.signInAnonymously();
+
+      expect(first.user!.isAnonymous, isTrue);
+      expect(first.additionalUserInfo!.isNewUser, isTrue);
+      expect(second.additionalUserInfo!.isNewUser, isFalse);
+      expect(second.user!.uid, 'anon');
+      expect(count('signUp'), 1);
+    });
+
+    test(
+      'with an email link sends the code, also from a wrapped link',
+      () async {
+        answers['signInWithEmailLink'] = (_) => _tokens('ada');
+        final link = Uri.https('app.example.com', '/', {
+          'link': 'https://x.example.com/?mode=signIn&oobCode=the%2Bcode',
+        });
+
+        await auth.signInWithEmailLink(
+          email: 'ada@example.com',
+          emailLink: '$link',
+        );
+
+        expect(bodyOf('signInWithEmailLink')['oobCode'], 'the+code');
+      },
+    );
+
+    test('with the tokens of a provider returns its profile', () async {
+      answers['signInWithIdp'] = (_) => {
+        ..._tokens('ada', provider: 'google.com'),
+        'providerId': 'google.com',
+        'oauthIdToken': 'google-token',
+        'isNewUser': true,
+        'rawUserInfo': '{"locale":"it"}',
+      };
+
+      final credential = await auth.signInWithCredential(
+        GoogleAuthProvider.credential(idToken: 'a&b', accessToken: 'c'),
+      );
+
+      final postBody = bodyOf('signInWithIdp')['postBody']! as String;
+      expect(Uri.splitQueryString(postBody), {
+        'providerId': 'google.com',
+        'id_token': 'a&b',
+        'access_token': 'c',
+      });
+      expect(credential.additionalUserInfo!.isNewUser, isTrue);
+      expect(credential.additionalUserInfo!.profile, {'locale': 'it'});
+      expect(
+        (credential.credential! as OAuthCredential).idToken,
+        'google-token',
+      );
+    });
+
+    test(
+      'an email of another provider is refused with the credential',
+      () async {
+        answers['signInWithIdp'] = (_) => {
+          'needConfirmation': true,
+          'email': 'ada@example.com',
+        };
+        final google = GoogleAuthProvider.credential(idToken: 'token');
+
+        final error = await failureOf(auth.signInWithCredential(google));
+
+        expect(error.code, 'account-exists-with-different-credential');
+        expect(error.email, 'ada@example.com');
+        expect(error.credential, google);
+        expect(auth.currentUser, isNull);
+      },
+    );
+
+    test('a second factor is a clear error', () async {
+      answers['signInWithPassword'] = (_) => {'mfaPendingCredential': 'x'};
+
+      expect((await failureOf(signIn())).code, 'second-factor-required');
+    });
+
+    test('with a phone number is not implemented', () {
+      expect(
+        auth.signInWithCredential(
+          PhoneAuthProvider.credential(verificationId: 'x', smsCode: '1'),
+        ),
+        throwsUnimplementedError,
+      );
+    });
+
+    test('the tenant and the language are sent', () async {
+      auth.tenantId = 'tenant';
+      await auth.setLanguageCode('it');
+
+      await signIn();
+
+      expect(bodyOf('signInWithPassword')['tenantId'], 'tenant');
+      expect(requests.first.headers['X-Firebase-Locale'], 'it');
+    });
+  });
+
+  group('errors', () {
+    for (final (message, code) in [
+      ('INVALID_LOGIN_CREDENTIALS', 'invalid-credential'),
+      ('EMAIL_NOT_FOUND', 'user-not-found'),
+      ('USER_DISABLED', 'user-disabled'),
+      ('TOO_MANY_ATTEMPTS_TRY_LATER : Wait.', 'too-many-requests'),
+      ('INVALID_EMAIL', 'invalid-email'),
+      ('API key not valid. Please pass a valid API key.', 'invalid-api-key'),
+      ('Requests from referer <empty> are blocked.', 'app-not-authorized'),
+      ('Something else', 'internal-error'),
+    ]) {
+      test('$message is $code', () async {
+        answers['signInWithPassword'] = (_) => _error(message);
+
+        expect((await failureOf(signIn())).code, code);
+      });
+    }
+
+    test('the explanation of the server is the message', () async {
+      answers['signUp'] = (_) => _error('WEAK_PASSWORD : Too short');
+
+      final error = await failureOf(
+        auth.createUserWithEmailAndPassword(email: 'a@b.c', password: 'x'),
+      );
+
+      expect(error.code, 'weak-password');
+      expect(error.message, 'Too short');
+    });
+
+    test('no network is network-request-failed', () async {
+      answers['signInWithPassword'] = (_) => const SocketException('down');
+
+      expect((await failureOf(signIn())).code, 'network-request-failed');
+    });
+
+    test('an answer that is not JSON is internal-error', () async {
+      answers['signInWithPassword'] = (_) => '<html>';
+
+      expect((await failureOf(signIn())).code, 'internal-error');
+    });
+  });
+
+  group('ID token', () {
+    test('is reused until it is about to expire', () async {
+      final user = await signIn();
+
+      expect(await user.getIdToken(), _jwt('ada'));
+      expect(count('token'), 0);
+    });
+
+    test('is refreshed once for calls made together', () async {
+      answers['signInWithPassword'] = (_) => _tokens('ada', expiresIn: 60);
+      var serial = 0;
+      answers['token'] = (body) {
+        serial++;
+        return {
+          'id_token': _jwt('ada', serial: serial),
+          'refresh_token': 'next',
+          'expires_in': '3600',
+        };
+      };
+      final user = await signIn();
+      final before = count('token');
+
+      final tokens = await Future.wait([
+        user.getIdToken(true),
+        user.getIdToken(true),
+      ]);
+
+      expect(count('token'), before + 1);
+      expect(tokens.toSet(), {_jwt('ada', serial: serial)});
+      expect(requests.last.url.host, 'securetoken.googleapis.com');
+    });
+
+    test('has its claims and times', () async {
+      final result = await (await signIn()).getIdTokenResult();
+
+      expect(result.claims!['role'], 'admin');
+      expect(result.signInProvider, 'password');
+      expect(result.expirationTime!.millisecondsSinceEpoch, 4600000);
+    });
+
+    for (final message in [
+      'TOKEN_EXPIRED',
+      'USER_NOT_FOUND',
+      'USER_DISABLED',
+      'INVALID_REFRESH_TOKEN',
+    ]) {
+      test('$message ends the session', () async {
+        final user = await signIn();
+        answers['token'] = (_) => _error(message);
+
+        await failureOf(user.getIdToken(true));
+
+        expect(auth.currentUser, isNull);
+        expect(files(), isEmpty);
+      });
+    }
+
+    test('without network the session stays', () async {
+      final user = await signIn();
+      answers['token'] = (_) => const SocketException('down');
+
+      final error = await failureOf(user.getIdToken(true));
+
+      expect(error.code, 'network-request-failed');
+      expect(auth.currentUser, isNotNull);
+    });
+  });
+
+  group('streams', () {
+    test('each reports its own changes, after the current user', () async {
+      final log = <String>[];
+      void listen(String name, Stream<User?> stream) {
+        final subscription = stream.listen(
+          (user) => log.add('$name ${user?.displayName}'),
+        );
+        addTearDown(subscription.cancel);
+      }
+
+      listen('auth', auth.authStateChanges());
+      listen('token', auth.idTokenChanges());
+      listen('user', auth.userChanges());
+      await pumpEventQueue();
+      expect(log, ['auth null', 'token null', 'user null']);
+
+      log.clear();
+      final user = await signIn();
+      await pumpEventQueue();
+      expect(log, ['auth Ada', 'token Ada', 'user Ada']);
+
+      log.clear();
+      account['displayName'] = 'Countess';
+      await user.reload();
+      await pumpEventQueue();
+      expect(log, ['user Countess']);
+
+      log.clear();
+      answers['token'] = (_) => {
+        'id_token': _jwt('ada', serial: 1),
+        'refresh_token': 'next',
+        'expires_in': '3600',
+      };
+      await user.getIdToken(true);
+      await pumpEventQueue();
+      expect(log, ['token Countess', 'user Countess']);
+
+      log.clear();
+      await auth.signOut();
+      await pumpEventQueue();
+      expect(log, ['auth null', 'token null', 'user null']);
+    });
+  });
+
+  group('persistence', () {
+    test('the user is there right after a restart', () async {
+      await signIn();
+
+      await restart();
+
+      expect(auth.currentUser!.uid, 'ada');
+      expect(auth.currentUser!.displayName, 'Ada');
+      expect(await auth.currentUser!.getIdToken(), _jwt('ada'));
+      expect((await auth.authStateChanges().first)!.uid, 'ada');
+    });
+
+    test('only the user of the system can open the sessions', () async {
+      await signIn();
+
+      expect(sessions.statSync().mode & 0x3f, 0);
+      expect(files(), hasLength(1));
+      expect(files().single.readAsStringSync(), isNot(contains('hash')));
+    });
+
+    test('signing out deletes the session', () async {
+      await signIn();
+      await auth.signOut();
+
+      expect(files(), isEmpty);
+      await restart();
+      expect(auth.currentUser, isNull);
+    });
+
+    test('Persistence.NONE writes nothing', () async {
+      await signIn();
+      await auth.setPersistence(Persistence.NONE);
+
+      expect(files(), isEmpty);
+      expect(auth.currentUser, isNotNull);
+    });
+
+    const wrongType =
+        '{"uid":"a","refreshToken":"r","idToken":"x","expiresAt":1,'
+        '"account":{"email":1}}';
+    for (final content in [
+      '{',
+      '[]',
+      '{"uid":"a","refreshToken":"r","idToken":"x","expiresAt":1,"account":{}}',
+      wrongType,
+    ]) {
+      test('a damaged file is nobody signed in: $content', () async {
+        await signIn();
+        files().single.writeAsStringSync(content);
+
+        await restart();
+
+        expect(auth.currentUser, isNull);
+      });
+    }
+
+    test(
+      'a disk that cannot be written does not prevent the sign-in',
+      () async {
+        sessions.parent.createSync();
+        File(sessions.path).writeAsStringSync('in the way');
+
+        expect((await signIn()).uid, 'ada');
+      },
+    );
+
+    test('the emulator has its own sessions', () async {
+      await signIn();
+
+      await auth.useAuthEmulator('127.0.0.1', 9399);
+      expect(auth.currentUser, isNull);
+      await signIn();
+
+      expect(
+        requests.last.url.toString(),
+        'http://127.0.0.1:9399/identitytoolkit.googleapis.com/v1/'
+        'accounts:lookup?key=key',
+      );
+      expect(files(), hasLength(2));
+    });
+
+    test('follows the XDG directories', () {
+      String? path(Map<String, String> environment) =>
+          SessionStore.defaultDirectory(environment, '/opt/app/my_app')?.path;
+
+      const folder = 'firebase_auth_desktop_rest/my_app';
+      expect(path({'XDG_DATA_HOME': '/data', 'HOME': '/h'}), '/data/$folder');
+      expect(path({'HOME': '/h'}), '/h/.local/share/$folder');
+      expect(
+        path({'XDG_DATA_HOME': 'relative', 'HOME': '/h'}),
+        '/h/.local/share/$folder',
+      );
+      expect(path({}), isNull);
+    });
+  });
+
+  group('user', () {
+    test('the profile is changed and what is null is deleted', () async {
+      final user = await signIn();
+      answers['update'] = (_) {
+        account['displayName'] = 'Countess';
+        return <String, Object?>{};
+      };
+
+      await user.updateProfile(displayName: 'Countess', photoURL: null);
+
+      expect(bodyOf('update'), {
+        'displayName': 'Countess',
+        'deleteAttribute': ['PHOTO_URL'],
+        'returnSecureToken': true,
+        'idToken': _jwt('ada'),
+      });
+      expect(auth.currentUser!.displayName, 'Countess');
+    });
+
+    test('the tokens after a change of password replace the old ones, even if '
+        'the account cannot be read again', () async {
+      final user = await signIn();
+      answers['update'] = (_) => _tokens('ada', serial: 1);
+      answers['lookup'] = (_) => const SocketException('down');
+
+      await failureOf(user.updatePassword('new'));
+
+      expect(await user.getIdToken(), _jwt('ada', serial: 1));
+      expect(files().single.readAsStringSync(), contains('refresh-ada-1'));
+    });
+
+    test('a password is linked to an anonymous user', () async {
+      final linked = account;
+      account = {'localId': 'ada'};
+      answers['signUp'] = (_) => _tokens('ada', provider: 'anonymous');
+      final user = (await auth.signInAnonymously()).user!;
+      answers['signUp'] = (_) {
+        account = linked;
+        return _tokens('ada', serial: 1);
+      };
+
+      final result = await user.linkWithCredential(
+        EmailAuthProvider.credential(email: 'ada@example.com', password: 'x'),
+      );
+
+      expect(bodyOf('signUp')['idToken'], _jwt('ada', provider: 'anonymous'));
+      expect(result.user!.isAnonymous, isFalse);
+      expect(result.user!.email, 'ada@example.com');
+    });
+
+    test('linking twice and unlinking what is not there are refused', () async {
+      final user = await signIn();
+
+      final linked = await failureOf(
+        user.linkWithCredential(
+          EmailAuthProvider.credential(email: 'a', password: 'b'),
+        ),
+      );
+      final unlinked = await failureOf(user.unlink('google.com'));
+
+      expect(linked.code, 'provider-already-linked');
+      expect(unlinked.code, 'no-such-provider');
+    });
+
+    test('a credential of another account is refused, with its data', () async {
+      final user = await signIn();
+      answers['signInWithIdp'] = (_) => {
+        'errorMessage': 'FEDERATED_USER_ID_ALREADY_LINKED',
+        'email': 'ada@example.com',
+      };
+
+      final error = await failureOf(
+        user.linkWithCredential(GoogleAuthProvider.credential(idToken: 't')),
+      );
+
+      expect(error.code, 'credential-already-in-use');
+      expect(error.credential, isNotNull);
+    });
+
+    test('reauthentication as somebody else is a mismatch', () async {
+      final user = await signIn();
+      final credential = EmailAuthProvider.credential(
+        email: 'bob@example.com',
+        password: 'x',
+      );
+
+      answers['signInWithPassword'] = (_) => _tokens('bob');
+      final other = await failureOf(
+        user.reauthenticateWithCredential(credential),
+      );
+      answers['signInWithPassword'] = (_) => _error('EMAIL_NOT_FOUND');
+      final nobody = await failureOf(
+        user.reauthenticateWithCredential(credential),
+      );
+
+      expect(other.code, 'user-mismatch');
+      expect(nobody.code, 'user-mismatch');
+      expect(auth.currentUser!.uid, 'ada');
+      expect(await user.getIdToken(), _jwt('ada'));
+    });
+
+    test('deleting it signs out', () async {
+      final user = await signIn();
+      answers['delete'] = (_) => <String, Object?>{};
+
+      await user.delete();
+
+      expect(auth.currentUser, isNull);
+      expect((await failureOf(user.reload())).code, 'no-current-user');
+    });
+
+    test('a request that ends after the sign-out does not bring the user '
+        'back', () async {
+      final user = await signIn();
+
+      final reload = user.reload();
+      await auth.signOut();
+      await reload;
+
+      expect(auth.currentUser, isNull);
+      expect(files(), isEmpty);
+    });
+  });
+
+  group('emails', () {
+    test('the settings are sent', () async {
+      answers['sendOobCode'] = (_) => <String, Object?>{};
+
+      await auth.sendSignInLinkToEmail(
+        email: 'ada@example.com',
+        actionCodeSettings: ActionCodeSettings(
+          url: 'https://example.com',
+          handleCodeInApp: true,
+        ),
+      );
+
+      expect(bodyOf('sendOobCode'), {
+        'requestType': 'EMAIL_SIGNIN',
+        'email': 'ada@example.com',
+        'continueUrl': 'https://example.com',
+        'canHandleCodeInApp': true,
+      });
+    });
+
+    test('a change of address names the new one and the old one', () async {
+      answers['resetPassword'] = (_) => {
+        'requestType': 'VERIFY_AND_CHANGE_EMAIL',
+        'email': 'old@example.com',
+        'newEmail': 'new@example.com',
+      };
+
+      final info = await auth.checkActionCode('code');
+
+      expect(info.operation, ActionCodeInfoOperation.verifyAndChangeEmail);
+      expect(info.data, {
+        'email': 'new@example.com',
+        'previousEmail': 'old@example.com',
+      });
+      expect(
+        (await failureOf(auth.verifyPasswordResetCode('code'))).code,
+        'invalid-action-code',
+      );
+    });
+  });
+}

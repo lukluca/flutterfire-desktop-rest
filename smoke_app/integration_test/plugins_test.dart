@@ -7,6 +7,9 @@ import 'package:cloud_functions_desktop_rest/cloud_functions_desktop_rest.dart';
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart'
     show FirebaseFunctionsPlatform;
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_auth_desktop_rest/firebase_auth_desktop_rest.dart';
+import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart'
+    show FirebaseAuthPlatform;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_core_desktop_rest/firebase_core_desktop_rest.dart';
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
@@ -34,11 +37,11 @@ void main() {
     );
     functions = FirebaseFunctions.instanceFor(region: 'europe-west1')
       ..useFunctionsEmulator(_host, 5301);
-    if (Platform.isWindows) {
-      await FirebaseAuth.instance.useAuthEmulator(_host, 9399);
-      CloudFunctionsRest.idTokenSource = (app) async =>
-          await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
-    }
+    await FirebaseAuth.instance.useAuthEmulator(_host, 9399);
+    // An earlier run may have left its session.
+    await FirebaseAuth.instance.signOut();
+    CloudFunctionsRest.idTokenSource = (app) async =>
+        await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
   });
 
   test('Flutter registered the packages of this platform', () {
@@ -48,6 +51,12 @@ void main() {
       Platform.isLinux
           ? isA<FirebaseCoreRest>()
           : isNot(isA<FirebaseCoreRest>()),
+    );
+    expect(
+      FirebaseAuthPlatform.instance,
+      Platform.isLinux
+          ? isA<FirebaseAuthRest>()
+          : isNot(isA<FirebaseAuthRest>()),
     );
   });
 
@@ -74,7 +83,7 @@ void main() {
     );
   });
 
-  test("the official plugin's session identifies the caller", () async {
+  test('the session of firebase_auth identifies the caller', () async {
     final credential = await FirebaseAuth.instance.signInAnonymously();
 
     final result = await functions
@@ -82,5 +91,5 @@ void main() {
         .call<Map<Object?, Object?>>();
 
     expect(result.data['uid'], credential.user!.uid);
-  }, skip: Platform.isWindows ? false : 'firebase_auth has no Linux plugin.');
+  });
 }

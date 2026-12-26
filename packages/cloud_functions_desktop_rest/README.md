@@ -32,14 +32,14 @@ final result = await FirebaseFunctions.instance
 
 ### ID token
 
-Calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call; a debug build prints a warning if it is not. This package does not depend on `firebase_auth`. Where that has an implementation (Windows, today), use its current user:
+Calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call; a debug build prints a warning if it is not. This package does not depend on `firebase_auth`. An app that uses it, on Linux with [`firebase_auth_desktop_rest`](https://pub.dev/packages/firebase_auth_desktop_rest), sets:
 
 ```dart
 CloudFunctionsRest.idTokenSource = (app) async =>
     await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
 ```
 
-Elsewhere (Linux, today), return a token obtained another way. An app that signs nobody in can set `(_) async => null` to silence the warning.
+An app that signs nobody in can set `(_) async => null` to silence the warning.
 
 ## Limits
 

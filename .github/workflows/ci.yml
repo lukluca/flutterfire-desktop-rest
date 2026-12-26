@@ -50,6 +50,9 @@ jobs:
       - name: Unit tests, firebase_core_desktop_rest
         working-directory: packages/firebase_core_desktop_rest
         run: flutter test
+      - name: Unit tests, firebase_auth_desktop_rest
+        working-directory: packages/firebase_auth_desktop_rest
+        run: flutter test
       - name: Unit tests, cloud_functions_desktop_rest
         working-directory: packages/cloud_functions_desktop_rest
         run: flutter test

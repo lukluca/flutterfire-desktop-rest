@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart';
 import 'package:cloud_functions_rest/src/callable_codec.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:http/http.dart' as http;
 
@@ -29,13 +28,16 @@ class CloudFunctionsRest extends FirebaseFunctionsPlatform {
     FirebaseFunctionsPlatform.instance = CloudFunctionsRest();
   }
 
-  /// Where the ID token sent with each call comes from: `FirebaseAuth`. On a
-  /// platform with no `firebase_auth` implementation, replace it.
-  static IdTokenSource idTokenSource = firebaseAuthIdToken;
-
-  /// The ID token of `FirebaseAuth`'s current user.
-  static Future<String?> firebaseAuthIdToken(FirebaseApp app) async =>
-      await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
+  /// Where the ID token sent with each call comes from. While it is `null`, the
+  /// default, calls carry no token, even when a user is signed in.
+  ///
+  /// This package does not depend on `firebase_auth`. An app that uses it sets:
+  ///
+  /// ```dart
+  /// CloudFunctionsRest.idTokenSource = (app) async =>
+  ///     await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
+  /// ```
+  static IdTokenSource? idTokenSource;
 
   final http.Client _client;
 
@@ -124,7 +126,7 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
 
   Future<String?> _idToken() async {
     try {
-      return await CloudFunctionsRest.idTokenSource(_functions.app!);
+      return await CloudFunctionsRest.idTokenSource?.call(_functions.app!);
     } on FirebaseException catch (error, stackTrace) {
       _fail(
         error.code == 'network-request-failed'

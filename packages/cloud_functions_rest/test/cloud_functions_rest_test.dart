@@ -63,7 +63,7 @@ void main() {
 
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
-    CloudFunctionsRest.idTokenSource = CloudFunctionsRest.firebaseAuthIdToken;
+    CloudFunctionsRest.idTokenSource = null;
   });
 
   Future<FirebaseFunctionsException> failureOf(Future<Object?> call) async {
@@ -149,7 +149,19 @@ void main() {
   });
 
   group('the ID token', () {
-    setUp(() => auth.signIn(() async => 'id-token'));
+    setUp(() {
+      auth.signIn(() async => 'id-token');
+      CloudFunctionsRest.idTokenSource = firebaseAuthIdToken;
+    });
+
+    test('is not sent when no source is set', () async {
+      CloudFunctionsRest.idTokenSource = null;
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.single.headers, isNot(contains('Authorization')));
+      expect(auth.askedFor, isEmpty);
+    });
 
     test("of FirebaseAuth's user of the same app is sent over HTTPS", () async {
       await functions.httpsCallable('greet').call<void>();

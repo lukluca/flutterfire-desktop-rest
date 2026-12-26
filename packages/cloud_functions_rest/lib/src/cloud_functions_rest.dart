@@ -4,8 +4,7 @@ import 'dart:io';
 
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart';
 import 'package:cloud_functions_rest/src/callable_codec.dart';
-import 'package:cloud_functions_rest/src/missing_auth_warning.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_functions_rest/src/missing_source_warning.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:http/http.dart' as http;
 
@@ -31,20 +30,21 @@ class CloudFunctionsRest extends FirebaseFunctionsPlatform {
     FirebaseFunctionsPlatform.instance = CloudFunctionsRest();
   }
 
-  /// Where the ID token sent with each call comes from: `FirebaseAuth`. On a
-  /// platform with no `firebase_auth` implementation, replace it.
+  /// Where the ID token sent with each call comes from. While it is `null`, the
+  /// default, calls carry no token, even when a user is signed in, and debug
+  /// builds warn once.
+  ///
+  /// This package does not depend on `firebase_auth`. An app that uses it sets:
+  ///
+  /// ```dart
+  /// CloudFunctionsRest.idTokenSource = (app) async =>
+  ///     await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
+  /// ```
   ///
   /// An [Exception] it throws fails the call with a
   /// [FirebaseFunctionsException]: `unavailable` for a network failure or a
   /// timeout, `unauthenticated` for the rest. An [Error] is not caught.
-  static IdTokenSource idTokenSource = firebaseAuthIdToken;
-
-  /// The ID token of `FirebaseAuth`'s current user. Where `firebase_auth` has
-  /// no implementation it is always `null`, and debug builds warn once.
-  static Future<String?> firebaseAuthIdToken(FirebaseApp app) async {
-    warnIfAuthIsMissing();
-    return await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
-  }
+  static IdTokenSource? idTokenSource;
 
   final http.Client _client;
 
@@ -141,8 +141,13 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
       const {'localhost', '127.0.0.1', '::1'}.contains(url.host);
 
   Future<String?> _idToken() async {
+    final source = CloudFunctionsRest.idTokenSource;
+    if (source == null) {
+      warnOfMissingSource();
+      return null;
+    }
     try {
-      return await CloudFunctionsRest.idTokenSource(_functions.app!);
+      return await source(_functions.app!);
     } on FirebaseException catch (error, stackTrace) {
       _fail(
         error.code == 'network-request-failed'
@@ -152,7 +157,7 @@ class _RestHttpsCallable extends HttpsCallablePlatform {
         stackTrace,
       );
     } on Exception catch (error, stackTrace) {
-      // A replaced source can throw anything.
+      // The source belongs to the app: it can throw anything.
       _fail(
         error is http.ClientException ||
                 error is SocketException ||

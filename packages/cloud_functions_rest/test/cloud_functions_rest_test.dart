@@ -6,11 +6,8 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart'
     show FirebaseFunctionsPlatform;
 import 'package:cloud_functions_rest/cloud_functions_rest.dart';
-import 'package:cloud_functions_rest/src/missing_auth_warning.dart';
+import 'package:cloud_functions_rest/src/missing_source_warning.dart';
 import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
-import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart'
-    show FirebaseAuthPlatform;
-import 'package:firebase_auth_platform_interface/src/method_channel/method_channel_firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
     show FirebasePlatform;
@@ -69,7 +66,7 @@ void main() {
 
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
-    CloudFunctionsRest.idTokenSource = CloudFunctionsRest.firebaseAuthIdToken;
+    CloudFunctionsRest.idTokenSource = null;
   });
 
   Future<FirebaseFunctionsException> failureOf(Future<Object?> call) async {
@@ -155,7 +152,19 @@ void main() {
   });
 
   group('the ID token', () {
-    setUp(() => auth.signIn(() async => 'id-token'));
+    setUp(() {
+      auth.signIn(() async => 'id-token');
+      CloudFunctionsRest.idTokenSource = firebaseAuthIdToken;
+    });
+
+    test('is not sent when no source is set', () async {
+      CloudFunctionsRest.idTokenSource = null;
+
+      await functions.httpsCallable('greet').call<void>();
+
+      expect(requests.single.headers, isNot(contains('Authorization')));
+      expect(auth.askedFor, isEmpty);
+    });
 
     test("of FirebaseAuth's user of the same app is sent over HTTPS", () async {
       await functions.httpsCallable('greet').call<void>();
@@ -276,20 +285,18 @@ void main() {
     });
   });
 
-  group('the warning about a missing firebase_auth', () {
+  group('the warning about a missing source', () {
     late List<String?> printed;
 
     setUp(() {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      warnedOfMissingAuth = false;
+      warnedOfMissingSource = false;
       printed = [];
       final original = debugPrint;
       debugPrint = (message, {wrapWidth}) => printed.add(message);
       addTearDown(() => debugPrint = original);
-      FirebaseAuthPlatform.instance = MethodChannelFirebaseAuth.instance;
     });
 
-    test('is printed once on Linux, and the calls still go out', () async {
+    test('is printed once, and the calls still go out', () async {
       await functions.httpsCallable('greet').call<void>();
       await functions.httpsCallable('greet').call<void>();
 
@@ -298,24 +305,8 @@ void main() {
       expect(requests.first.headers, isNot(contains('Authorization')));
     });
 
-    test('is not printed when another source is set', () async {
+    test('is not printed when a source is set', () async {
       CloudFunctionsRest.idTokenSource = (_) async => null;
-
-      await functions.httpsCallable('greet').call<void>();
-
-      expect(printed, isEmpty);
-    });
-
-    test('is not printed when an implementation is installed', () async {
-      FakeAuthPlatform.install();
-
-      await functions.httpsCallable('greet').call<void>();
-
-      expect(printed, isEmpty);
-    });
-
-    test('is not printed on Windows, which has the official plugin', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
 
       await functions.httpsCallable('greet').call<void>();
 
@@ -456,7 +447,7 @@ void main() {
 
     test('while the ID token is read sends nothing afterwards', () async {
       final token = Completer<String?>();
-      auth.signIn(() => token.future);
+      CloudFunctionsRest.idTokenSource = (_) => token.future;
 
       expect((await timeOut()).code, 'deadline-exceeded');
       token.complete('id-token');

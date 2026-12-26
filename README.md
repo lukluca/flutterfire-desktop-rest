@@ -17,6 +17,11 @@ Add the packages next to the official ones, pinned to a commit. Flutter register
 
 ```yaml
 dependencies:
+  firebase_core_rest: # needed on Linux
+    git:
+      url: https://github.com/lukluca/flutterfire-desktop-rest
+      ref: <commit>
+      path: packages/firebase_core_rest
   cloud_functions_rest:
     git:
       url: https://github.com/lukluca/flutterfire-desktop-rest
@@ -24,6 +29,7 @@ dependencies:
       path: packages/cloud_functions_rest
 ```
 
+- **Core:** Linux needs `firebase_core_rest`; without it `Firebase.initializeApp` fails with a `channel-error`. Windows uses the official `firebase_core`, so an app that does not target Linux can leave it out.
 - **Options:** on Linux `Firebase.initializeApp` needs its `options`. The FlutterFire CLI does not generate any for Linux; those of the Web or Windows app work.
 - **ID token:** each call carries the token of `FirebaseAuth`'s current user. Where `firebase_auth` has no implementation (Linux, today), set `CloudFunctionsRest.idTokenSource` before the first call; otherwise the calls go out without a token, and a debug build prints a warning.
 

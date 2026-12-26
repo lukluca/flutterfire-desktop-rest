@@ -5,8 +5,10 @@ environment:
   sdk: ^3.12.0
 
 workspace:
-  - packages/cloud_functions_rest
-  - packages/firebase_core_rest
+  - packages/cloud_functions_desktop_rest
+  - packages/cloud_functions_desktop_rest/example
+  - packages/firebase_core_desktop_rest
+  - packages/firebase_core_desktop_rest/example
   - smoke_app
 
 dev_dependencies:

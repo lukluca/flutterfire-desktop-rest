@@ -1,4 +1,4 @@
-# cloud_functions_rest
+# cloud_functions_desktop_rest
 
 [`cloud_functions`](https://pub.dev/packages/cloud_functions) for Linux and Windows in pure Dart, over the [HTTPS protocol of callable functions](https://firebase.google.com/docs/functions/callable-reference).
 
@@ -12,25 +12,17 @@ Unofficial: not made or endorsed by Google. Part of [flutterfire-desktop-rest](h
 
 ## Setup
 
-Add the package next to `cloud_functions`, pinned to a commit. Flutter registers it by itself on Linux and Windows.
+Add the package next to `cloud_functions`. Flutter registers it by itself on Linux and Windows.
 
 ```yaml
 dependencies:
   cloud_functions: ^7.1.0
-  cloud_functions_rest:
-    git:
-      url: https://github.com/lukluca/flutterfire-desktop-rest
-      ref: <commit>
-      path: packages/cloud_functions_rest
+  cloud_functions_desktop_rest: ^0.1.0
   firebase_core: ^5.2.0
-  firebase_core_rest: # needed on Linux
-    git:
-      url: https://github.com/lukluca/flutterfire-desktop-rest
-      ref: <commit>
-      path: packages/firebase_core_rest
+  firebase_core_desktop_rest: ^0.1.0 # needed on Linux
 ```
 
-Linux also needs [`firebase_core_rest`](https://github.com/lukluca/flutterfire-desktop-rest/tree/main/packages/firebase_core_rest); an app that does not target Linux can leave it out. Then use `FirebaseFunctions` as usual:
+Linux also needs [`firebase_core_desktop_rest`](https://pub.dev/packages/firebase_core_desktop_rest); an app that does not target Linux can leave it out. Then use `FirebaseFunctions` as usual:
 
 ```dart
 final result = await FirebaseFunctions.instance

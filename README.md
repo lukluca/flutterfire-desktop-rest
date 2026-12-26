@@ -75,4 +75,4 @@ Each package has its own version and tag. To publish one:
    git push origin firebase_core_desktop_rest-v0.2.0
    ```
 
-GitHub Actions then publishes it on pub.dev, with no stored password. When one package needs the new version of the other, publish that one first.
+GitHub Actions then publishes it on pub.dev, with no stored password. When one package needs the new version of another, publish that one first.

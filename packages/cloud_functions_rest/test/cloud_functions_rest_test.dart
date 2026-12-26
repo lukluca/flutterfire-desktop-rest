@@ -496,6 +496,11 @@ void main() {
       ),
     ]) {
       test('$name closes the connection', () async {
+        // The Flutter test binding, once another test initializes it, answers
+        // every real request with a 400.
+        final overrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = overrides);
         final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(server.close);
         final received = Completer<void>();

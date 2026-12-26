@@ -1,7 +1,6 @@
-name: firebase_core_rest
+name: firebase_core_desktop_rest
 description: "firebase_core for Linux in pure Dart: it keeps the Firebase options, with no native SDK."
 version: 0.1.0
-publish_to: none
 repository: https://github.com/lukluca/flutterfire-desktop-rest
 resolution: workspace
 

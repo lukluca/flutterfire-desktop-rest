@@ -3,16 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:cloud_functions_desktop_rest/cloud_functions_desktop_rest.dart';
+import 'package:cloud_functions_desktop_rest/src/missing_source_warning.dart';
+import 'package:cloud_functions_desktop_rest/src/withheld_token_warning.dart';
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart'
     show FirebaseFunctionsPlatform;
-import 'package:cloud_functions_rest/cloud_functions_rest.dart';
-import 'package:cloud_functions_rest/src/missing_source_warning.dart';
-import 'package:cloud_functions_rest/src/withheld_token_warning.dart';
 import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_desktop_rest/firebase_core_desktop_rest.dart';
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
     show FirebasePlatform;
-import 'package:firebase_core_rest/firebase_core_rest.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

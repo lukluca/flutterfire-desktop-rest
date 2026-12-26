@@ -1,0 +1,17 @@
+name: firebase_core_desktop_rest_example
+description: "Initializes Firebase on Linux with firebase_core_desktop_rest."
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.12.0
+
+dependencies:
+  firebase_core: ^5.2.0
+  firebase_core_desktop_rest: ^0.1.0
+  flutter:
+    sdk: flutter
+
+  material_ui: any
+flutter:
+  uses-material-design: true

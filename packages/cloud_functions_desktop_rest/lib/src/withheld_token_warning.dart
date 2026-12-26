@@ -10,8 +10,8 @@ void warnOfWithheldToken(Uri url) {
   if (!kDebugMode || warnedOfWithheldToken) return;
   warnedOfWithheldToken = true;
   debugPrint(
-    'cloud_functions_rest: functions on ${url.host} are called without an '
-    'ID token, even when a user is signed in, because it would travel over '
+    'cloud_functions_desktop_rest: functions on ${url.host} are called without '
+    'an ID token, even when a user is signed in, because it would travel over '
     'plain HTTP to another machine. If you trust the network, for example '
     'with the emulator on another host, set allowInsecureTokenAttachment to '
     'true on the FirebaseFunctions instance to send it.',

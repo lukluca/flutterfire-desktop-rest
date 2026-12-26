@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cloud_functions_desktop_rest/src/callable_codec.dart';
+import 'package:cloud_functions_desktop_rest/src/missing_source_warning.dart';
+import 'package:cloud_functions_desktop_rest/src/withheld_token_warning.dart';
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart';
-import 'package:cloud_functions_rest/src/callable_codec.dart';
-import 'package:cloud_functions_rest/src/missing_source_warning.dart';
-import 'package:cloud_functions_rest/src/withheld_token_warning.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:http/http.dart' as http;
 

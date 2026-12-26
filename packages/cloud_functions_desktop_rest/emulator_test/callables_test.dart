@@ -3,9 +3,9 @@
 import 'dart:convert';
 
 import 'package:cloud_functions/cloud_functions.dart';
-import 'package:cloud_functions_rest/cloud_functions_rest.dart';
+import 'package:cloud_functions_desktop_rest/cloud_functions_desktop_rest.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_core_rest/firebase_core_rest.dart';
+import 'package:firebase_core_desktop_rest/firebase_core_desktop_rest.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;

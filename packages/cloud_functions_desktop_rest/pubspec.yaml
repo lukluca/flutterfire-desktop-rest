@@ -1,7 +1,6 @@
-name: cloud_functions_rest
+name: cloud_functions_desktop_rest
 description: "cloud_functions for Linux and Windows in pure Dart, over the HTTPS protocol of callable functions."
 version: 0.1.0
-publish_to: none
 repository: https://github.com/lukluca/flutterfire-desktop-rest
 resolution: workspace
 
@@ -20,9 +19,9 @@ dev_dependencies:
   cloud_functions: ^7.1.0
   firebase_auth: ^7.1.0
   firebase_auth_platform_interface: ^9.2.0
+  firebase_core_desktop_rest:
+    path: ../firebase_core_desktop_rest
   firebase_core_platform_interface: ^8.1.1
-  firebase_core_rest:
-    path: ../firebase_core_rest
   flutter_test:
     sdk: flutter
 

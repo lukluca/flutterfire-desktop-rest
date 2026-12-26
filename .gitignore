@@ -27,3 +27,8 @@ doc/api/
 
 .flutter-plugins
 .flutter-plugins-dependencies
+
+node_modules/
+coverage/
+*-debug.log
+!emulator/functions/*.js

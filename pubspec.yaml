@@ -1,0 +1,11 @@
+name: flutterfire_desktop_rest_workspace
+publish_to: none
+
+environment:
+  sdk: ^3.12.0
+
+workspace:
+  - packages/firebase_core_rest
+
+dev_dependencies:
+  very_good_analysis: ^11.0.0

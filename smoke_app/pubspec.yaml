@@ -1,0 +1,26 @@
+name: smoke_app
+description: "The smallest app with the packages, to run them inside a real Linux and Windows build."
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.12.0
+
+dependencies:
+  cloud_functions: ^7.1.0
+  cloud_functions_rest:
+    path: ../packages/cloud_functions_rest
+  firebase_auth: ^7.1.0
+  firebase_core: ^5.2.0
+  firebase_core_rest:
+    path: ../packages/firebase_core_rest
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  cloud_functions_platform_interface: ^6.1.1
+  firebase_core_platform_interface: ^8.1.1
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter

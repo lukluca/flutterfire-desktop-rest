@@ -32,3 +32,9 @@ node_modules/
 coverage/
 *-debug.log
 !emulator/functions/*.js
+
+# Made by tool/smoke-test.sh
+smoke_app/*
+!smoke_app/pubspec.yaml
+!smoke_app/lib/
+!smoke_app/integration_test/

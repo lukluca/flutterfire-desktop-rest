@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart';
 import 'package:cloud_functions_rest/src/callable_codec.dart';
+import 'package:cloud_functions_rest/src/missing_auth_warning.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:http/http.dart' as http;
@@ -33,9 +34,12 @@ class CloudFunctionsRest extends FirebaseFunctionsPlatform {
   /// platform with no `firebase_auth` implementation, replace it.
   static IdTokenSource idTokenSource = firebaseAuthIdToken;
 
-  /// The ID token of `FirebaseAuth`'s current user.
-  static Future<String?> firebaseAuthIdToken(FirebaseApp app) async =>
-      await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
+  /// The ID token of `FirebaseAuth`'s current user. Where `firebase_auth` has
+  /// no implementation it is always `null`, and debug builds warn once.
+  static Future<String?> firebaseAuthIdToken(FirebaseApp app) async {
+    warnIfAuthIsMissing();
+    return await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
+  }
 
   final http.Client _client;
 

@@ -47,11 +47,11 @@ jobs:
       - run: flutter pub get
       - run: dart format --output=none --set-exit-if-changed .
       - run: flutter analyze
-      - name: Unit tests, firebase_core_rest
-        working-directory: packages/firebase_core_rest
+      - name: Unit tests, firebase_core_desktop_rest
+        working-directory: packages/firebase_core_desktop_rest
         run: flutter test
-      - name: Unit tests, cloud_functions_rest
-        working-directory: packages/cloud_functions_rest
+      - name: Unit tests, cloud_functions_desktop_rest
+        working-directory: packages/cloud_functions_desktop_rest
         run: flutter test
       - name: Emulator tests
         run: tool/with-emulators.sh bash ../tool/emulator-tests.sh

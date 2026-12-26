@@ -8,12 +8,12 @@ environment:
 
 dependencies:
   cloud_functions: ^7.1.0
-  cloud_functions_rest:
-    path: ../packages/cloud_functions_rest
+  cloud_functions_desktop_rest:
+    path: ../packages/cloud_functions_desktop_rest
   firebase_auth: ^7.1.0
   firebase_core: ^5.2.0
-  firebase_core_rest:
-    path: ../packages/firebase_core_rest
+  firebase_core_desktop_rest:
+    path: ../packages/firebase_core_desktop_rest
   flutter:
     sdk: flutter
 

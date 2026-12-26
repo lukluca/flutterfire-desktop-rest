@@ -10,9 +10,9 @@ void warnOfMissingSource() {
   if (!kDebugMode || warnedOfMissingSource) return;
   warnedOfMissingSource = true;
   debugPrint(
-    'cloud_functions_rest: CloudFunctionsRest.idTokenSource is not set, so '
-    'functions are called without an ID token. If your app signs users in, '
-    'set it before the first call; if it does not, set it to '
+    'cloud_functions_desktop_rest: CloudFunctionsRest.idTokenSource is not '
+    'set, so functions are called without an ID token. If your app signs '
+    'users in, set it before the first call; if it does not, set it to '
     '(_) async => null to silence this warning.',
   );
 }

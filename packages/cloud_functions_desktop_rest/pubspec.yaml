@@ -2,6 +2,12 @@ name: cloud_functions_desktop_rest
 description: "cloud_functions for Linux and Windows in pure Dart, over the HTTPS protocol of callable functions."
 version: 0.1.0
 repository: https://github.com/lukluca/flutterfire-desktop-rest
+topics:
+  - firebase
+  - cloud-functions
+  - linux
+  - windows
+  - desktop
 resolution: workspace
 
 environment:

@@ -33,6 +33,7 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     FirebaseCoreRest.registerWith();
     CloudFunctionsRest.registerWith();
+    CloudFunctionsRest.idTokenSource = firebaseAuthIdToken;
     auth = FakeAuthPlatform.install();
     await Firebase.initializeApp(
       options: const FirebaseOptions(

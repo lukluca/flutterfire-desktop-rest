@@ -36,8 +36,8 @@ void main() {
       ..useFunctionsEmulator(_host, 5301);
     if (Platform.isWindows) {
       await FirebaseAuth.instance.useAuthEmulator(_host, 9399);
-    } else {
-      CloudFunctionsRest.idTokenSource = (_) async => null;
+      CloudFunctionsRest.idTokenSource = (app) async =>
+          await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
     }
   });
 

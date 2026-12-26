@@ -27,7 +27,7 @@ dependencies:
 ```
 
 - **Options:** on Linux `Firebase.initializeApp` needs its `options`. The FlutterFire CLI does not generate any for Linux; those of the Web or Windows app work.
-- **ID token:** each call carries the token of `FirebaseAuth`'s current user. Where `firebase_auth` has no implementation (Linux, today), set `CloudFunctionsRest.idTokenSource` before the first call.
+- **ID token:** each call carries the token of `FirebaseAuth`'s current user. Where `firebase_auth` has no implementation (Linux, today), set `CloudFunctionsRest.idTokenSource` before the first call; otherwise the calls go out without a token, and a debug build prints a warning.
 
 ## Limits
 

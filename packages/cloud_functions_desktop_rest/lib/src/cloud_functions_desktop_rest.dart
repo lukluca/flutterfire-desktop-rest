@@ -22,8 +22,9 @@ class CloudFunctionsRest extends FirebaseFunctionsPlatform {
     FirebaseApp? app,
     String region = 'us-central1',
     http.Client? client,
-  }) : _client = client ?? http.Client(),
-       super(app, region);
+  }) : this._(app, region, client == null ? http.Client.new : () => client);
+
+  CloudFunctionsRest._(super.app, super.region, this._openClient);
 
   /// Makes this the implementation `FirebaseFunctions` uses. Called by
   /// Flutter's generated plugin registrant.
@@ -47,13 +48,17 @@ class CloudFunctionsRest extends FirebaseFunctionsPlatform {
   /// timeout, `unauthenticated` for the rest. An [Error] is not caught.
   static IdTokenSource? idTokenSource;
 
-  final http.Client _client;
+  final http.Client Function() _openClient;
+
+  /// Opened at the first call: [registerWith] runs before `main()`, where the
+  /// app may set the `HttpOverrides` that a client reads when it is created.
+  late final http.Client _client = _openClient();
 
   @override
   FirebaseFunctionsPlatform delegateFor({
     required String region,
     FirebaseApp? app,
-  }) => CloudFunctionsRest(app: app, region: region, client: _client);
+  }) => CloudFunctionsRest._(app, region, () => _client);
 
   @override
   HttpsCallablePlatform httpsCallable(

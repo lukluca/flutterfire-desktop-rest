@@ -24,10 +24,15 @@ Object? encodeCallableValue(Object? value) => switch (value) {
 };
 
 /// The inverse of [encodeCallableValue], for a decoded JSON [value]. Throws a
-/// [FormatException] for a typed integer that is not one.
+/// [FormatException] for a typed integer that is not one, or that its type
+/// cannot hold.
+///
+/// An unsigned integer above the largest [int] is a [BigInt].
 Object? decodeCallableValue(Object? value) => switch (value) {
-  {'@type': _int64Type || _uint64Type, 'value': final Object? number} =>
-    int.parse('$number'),
+  {'@type': _int64Type, 'value': final Object? number} => int.parse('$number'),
+  {'@type': _uint64Type, 'value': final Object? number} => _parseUint64(
+    '$number',
+  ),
   final List<Object?> list => [
     for (final item in list) decodeCallableValue(item),
   ],
@@ -37,6 +42,14 @@ Object? decodeCallableValue(Object? value) => switch (value) {
   },
   _ => value,
 };
+
+Object _parseUint64(String source) {
+  final number = BigInt.parse(source);
+  if (number.isNegative || number.bitLength > 64) {
+    throw FormatException('Not an unsigned 64-bit integer', source);
+  }
+  return number.isValidInt ? number.toInt() : number;
+}
 
 /// The error code of a failed response with no usable error in its body.
 String codeForHttpStatus(int status) => switch (status) {

@@ -11,8 +11,6 @@ Unofficial: not made or endorsed by Google. Work in progress, not published on p
 | Authentication | `firebase_auth` | planned | planned, optional |
 | Firestore | `cloud_firestore` | planned | no, use the official plugin |
 
-Besides the tests below, the packages have run inside a debug app on Linux, calling a function on a local stub server. They have not yet run inside an app on Windows.
-
 ## Use
 
 Add the packages next to the official ones, pinned to a commit. Flutter registers them by itself on the platforms of the table.
@@ -48,5 +46,11 @@ flutter pub get
 flutter analyze
 (cd packages/firebase_core_rest && flutter test)
 (cd packages/cloud_functions_rest && flutter test)
-tool/emulator-tests.sh   # Auth and Functions emulators; needs the Firebase CLI and Node 22
+
+# With the Auth and Functions emulators (Firebase CLI and Node 22):
+tool/with-emulators.sh bash ../tool/emulator-tests.sh
+tool/with-emulators.sh bash ../tool/smoke-test.sh linux     # on Linux
+tool/with-emulators.sh bash ../tool/smoke-test.sh windows   # on Windows
 ```
+
+The smoke test builds [`smoke_app`](smoke_app), a real desktop app with the packages. CI runs everything on every push.

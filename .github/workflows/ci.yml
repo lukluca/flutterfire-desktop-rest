@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIREBASE_TOOLS_VERSION: 15.30.2
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - &flutter_version
+        name: Read the Flutter version of .fvmrc
+        id: flutter
+        shell: bash
+        run: echo "version=$(jq -r '.flutter' .fvmrc)" >> "$GITHUB_OUTPUT"
+      - &flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: ${{ steps.flutter.outputs.version }}
+          channel: stable
+          cache: true
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - &firebase
+        name: Install the Firebase CLI
+        shell: bash
+        run: npm install --global "firebase-tools@$FIREBASE_TOOLS_VERSION"
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed .
+      - run: flutter analyze
+      - name: Unit tests, firebase_core_rest
+        working-directory: packages/firebase_core_rest
+        run: flutter test
+      - name: Unit tests, cloud_functions_rest
+        working-directory: packages/cloud_functions_rest
+        run: flutter test
+      - name: Emulator tests
+        run: tool/with-emulators.sh bash ../tool/emulator-tests.sh
+
+  smoke:
+    name: smoke (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-latest
+          - platform: windows
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *flutter_version
+      - *flutter
+      - *node
+      - *firebase
+      - name: Install the Linux desktop toolchain
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev xvfb
+      - run: flutter pub get
+      - name: Run the packages in a Linux app
+        if: matrix.platform == 'linux'
+        run: xvfb-run -a tool/with-emulators.sh bash ../tool/smoke-test.sh linux
+      - name: Run the packages in a Windows app
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: tool/with-emulators.sh bash ../tool/smoke-test.sh windows

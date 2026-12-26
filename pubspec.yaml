@@ -7,6 +7,7 @@ environment:
 workspace:
   - packages/cloud_functions_rest
   - packages/firebase_core_rest
+  - smoke_app
 
 dev_dependencies:
   very_good_analysis: ^11.0.0

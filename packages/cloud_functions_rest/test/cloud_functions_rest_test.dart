@@ -542,10 +542,6 @@ void main() {
             cancelOnError: true,
           );
         });
-        // The test binding, once initialized, makes every client answer 400.
-        final overrides = HttpOverrides.current;
-        HttpOverrides.global = null;
-        addTearDown(() => HttpOverrides.global = overrides);
         final client = http.Client();
         addTearDown(client.close);
         FirebaseFunctionsPlatform.instance = CloudFunctionsRest(client: client);

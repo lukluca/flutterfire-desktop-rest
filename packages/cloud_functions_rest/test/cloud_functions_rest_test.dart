@@ -313,6 +313,34 @@ void main() {
       });
     });
 
+    test('has a BigInt only for an unsigned integer above int64', () async {
+      Map<String, String> uint64(String value) => {
+        '@type': 'type.googleapis.com/google.protobuf.UInt64Value',
+        'value': value,
+      };
+      answer = (_) async => json({
+        'result': {
+          'small': uint64('1'),
+          'maxInt64': uint64('9223372036854775807'),
+          'above': uint64('9223372036854775808'),
+          'maxUint64': uint64('18446744073709551615'),
+          'other': 'kept',
+        },
+      });
+
+      final result = await functions
+          .httpsCallable('greet')
+          .call<Map<Object?, Object?>>();
+
+      expect(result.data, {
+        'small': 1,
+        'maxInt64': 9223372036854775807,
+        'above': BigInt.parse('9223372036854775808'),
+        'maxUint64': BigInt.parse('18446744073709551615'),
+        'other': 'kept',
+      });
+    });
+
     test('with an error carries its code, message and details', () async {
       answer = (_) async => json({
         'error': {
@@ -378,6 +406,33 @@ void main() {
           'result': {
             '@type': 'type.googleapis.com/google.protobuf.Int64Value',
             'value': 'x',
+          },
+        },
+      ),
+      (
+        'an Int64Value above int64',
+        {
+          'result': {
+            '@type': 'type.googleapis.com/google.protobuf.Int64Value',
+            'value': '9223372036854775808',
+          },
+        },
+      ),
+      (
+        'a UInt64Value above uint64',
+        {
+          'result': {
+            '@type': 'type.googleapis.com/google.protobuf.UInt64Value',
+            'value': '18446744073709551616',
+          },
+        },
+      ),
+      (
+        'a negative UInt64Value',
+        {
+          'result': {
+            '@type': 'type.googleapis.com/google.protobuf.UInt64Value',
+            'value': '-1',
           },
         },
       ),

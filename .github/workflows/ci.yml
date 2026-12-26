@@ -56,6 +56,21 @@ jobs:
       - name: Emulator tests
         run: tool/with-emulators.sh bash ../tool/emulator-tests.sh
 
+  minimum:
+    name: minimum Flutter version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - name: Read the minimum Flutter version of the packages
+        id: flutter
+        run: |
+          version="$(tool/minimum-version.sh)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - *flutter
+      - name: Analyze and test the packages
+        run: tool/minimum-version.sh test
+
   smoke:
     name: smoke (${{ matrix.platform }})
     strategy:

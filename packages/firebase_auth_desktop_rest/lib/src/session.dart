@@ -59,6 +59,21 @@ class Session {
   /// The refresh in progress, shared by those who need its result.
   Future<void>? refreshing;
 
+  final _changes = <Future<void>>{};
+
+  /// Counts [change], a request that may revoke the tokens and bring new ones,
+  /// among those that [changesDone] waits for.
+  Future<T> during<T>(Future<T> change) {
+    late final Future<void> done;
+    void end() => _changes.remove(done);
+    done = change.then((_) => end(), onError: (_) => end());
+    _changes.add(done);
+    return change;
+  }
+
+  /// Completes, never with an error, when the changes now in progress end.
+  Future<void> get changesDone => Future.wait(_changes);
+
   Map<String, Object?> _account = const {};
 
   /// The account, as `accounts:lookup` describes it. Only the fields in use

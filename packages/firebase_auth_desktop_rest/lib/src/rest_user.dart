@@ -3,7 +3,7 @@ part of 'firebase_auth_rest.dart';
 /// The user of a [Session], with the profile it had when this was created.
 class _RestUser extends UserPlatform {
   _RestUser(this._auth, this._session)
-    : super(_auth, _NoMultiFactor(_auth), _session.describeUser());
+    : super(_auth, _RestMultiFactor(_auth, _session), _session.describeUser());
 
   final FirebaseAuthRest _auth;
   final Session _session;
@@ -45,13 +45,16 @@ class _RestUser extends UserPlatform {
     }
   }
 
-  Future<void> _update(Map<String, Object?> changes) async {
+  Future<void> _update(Map<String, Object?> changes) =>
+      _changeAccount('update', {...changes, 'returnSecureToken': true});
+
+  /// Changes the account with a call to [method].
+  Future<void> _changeAccount(String method, Map<String, Object?> body) async {
     final session = _current;
     final response = await _auth._change(
       session,
-      (idToken) => _auth._api.accounts('update', {
-        ...changes,
-        'returnSecureToken': true,
+      (idToken) => _auth._api.accounts(method, {
+        ...body,
         'idToken': idToken,
         'tenantId': session.tenantId,
       }),
@@ -149,10 +152,6 @@ class _RestUser extends UserPlatform {
     AuthCredential credential,
   ) async {
     final session = _current;
-    final mismatch = localError(
-      'user-mismatch',
-      'The credential does not belong to this user.',
-    );
     final Map<String, Object?> response;
     try {
       response = await _auth._exchange(
@@ -164,22 +163,34 @@ class _RestUser extends UserPlatform {
       // The credential is of nobody. These are the codes of EMAIL_NOT_FOUND
       // and USER_NOT_FOUND.
       if (const {'user-not-found', 'user-token-expired'}.contains(error.code)) {
-        throw mismatch;
+        throw _mismatch;
       }
       rethrow;
     }
-    if (Session.of(response).uid != session.uid) throw mismatch;
+    return await _reauthenticated(response, credential.providerId);
+  }
+
+  static FirebaseAuthException get _mismatch => localError(
+    'user-mismatch',
+    'The credential does not belong to this user.',
+  );
+
+  Future<UserCredentialPlatform> _reauthenticated(
+    Map<String, Object?> response,
+    String providerId,
+  ) async {
+    _auth._checkSecondFactor(
+      response,
+      tenantId: _session.tenantId,
+      complete: (response) => _reauthenticated(response, providerId),
+    );
+    if (Session.of(response).uid != _session.uid) throw _mismatch;
     await _readAgain(ofToken: _session.takeTokens(response));
-    return _credentialOf(response, credential.providerId);
+    return _credentialOf(response, providerId);
   }
 
   UserCredentialPlatform _credentialOf(
     Map<String, Object?> response,
     String providerId,
   ) => _auth._credential(response, providerId: providerId, isNewUser: false);
-}
-
-/// The multi-factor methods are not implemented: they throw.
-class _NoMultiFactor extends MultiFactorPlatform {
-  _NoMultiFactor(super.auth);
 }

@@ -36,6 +36,7 @@ await FirebaseAuth.instance.signInWithEmailAndPassword(
 - **Sign-in:** anonymous, email and password, email link, custom token, and `signInWithCredential` with the tokens of a provider such as Google, which the app obtains by itself.
 - **Session:** refresh of the ID token, `authStateChanges`, `idTokenChanges`, `userChanges`, sign-out.
 - **User:** reload, profile, password, link and unlink, reauthentication, deletion.
+- **Multi-factor authentication** with an authenticator app (TOTP): enrollment, removal, and sign-in with a code. TOTP must be [enabled in the project](https://firebase.google.com/docs/auth/web/totp-mfa).
 - **Emails:** verification, password reset, change of address, action codes.
 - **Auth emulator**, tenants and the language of the emails.
 
@@ -61,7 +62,8 @@ await FirebaseAuth.instance.setPersistence(Persistence.NONE);
 
 ## Limits
 
-- **Sign-in in a browser window** (`signInWithProvider`, `signInWithPopup`), **phone numbers** and **multi-factor authentication** are not implemented: their methods throw an `UnimplementedError`. An account with a second factor cannot sign in: the error is `second-factor-required`.
+- **Sign-in in a browser window** (`signInWithProvider`, `signInWithPopup`) and **phone numbers** are not implemented: their methods throw an `UnimplementedError`.
+- **SMS as a second factor** is not supported, only TOTP is. If an account has both, the resolver lists only the TOTP factors. If it has only SMS, it cannot sign in: the error is a `FirebaseAuthException` with the code `second-factor-required`, without a resolver.
 - **API key:** one restricted to some websites or mobile apps is refused with `app-not-authorized`.
 - **App Check:** no token is sent. A project that enforces it for Authentication refuses the requests.
 - **`User.refreshToken`** is empty, as on the other native platforms.

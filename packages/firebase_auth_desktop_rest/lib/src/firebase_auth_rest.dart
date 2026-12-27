@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:firebase_auth_desktop_rest/src/auth_api.dart';
 import 'package:firebase_auth_desktop_rest/src/auth_errors.dart';
 import 'package:firebase_auth_desktop_rest/src/keyring.dart';
+import 'package:firebase_auth_desktop_rest/src/otp_app.dart';
 import 'package:firebase_auth_desktop_rest/src/session.dart';
 import 'package:firebase_auth_desktop_rest/src/session_store.dart';
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart';
@@ -14,6 +15,7 @@ import 'package:firebase_core_platform_interface/firebase_core_platform_interfac
     show FirebaseAppPlatform;
 import 'package:http/http.dart' as http;
 
+part 'multi_factor.dart';
 part 'rest_user.dart';
 
 /// What happened to the current user: `user` is the one after the change.
@@ -22,8 +24,8 @@ typedef _Change = ({UserPlatform? user, bool ofUser, bool ofToken});
 /// A [FirebaseAuthPlatform] that talks to the REST APIs of Firebase
 /// Authentication.
 ///
-/// Not supported: sign-in that opens a browser window, phone numbers and
-/// multi-factor authentication. Their methods throw an `UnimplementedError`.
+/// Not supported: sign-in that opens a browser window and phone numbers, also
+/// as a second factor. Their methods throw an `UnimplementedError`.
 class FirebaseAuthRest extends FirebaseAuthPlatform {
   /// Creates the implementation. In tests [client] replaces the HTTP client,
   /// [sessions] the directory where the sessions are kept, and [keyring] the
@@ -46,6 +48,7 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   /// generated plugin registrant.
   static void registerWith() {
     FirebaseAuthPlatform.instance = FirebaseAuthRest();
+    TotpMultiFactorGeneratorPlatform.instance = _RestTotpMultiFactorGenerator();
     FirebaseCoreRest.initializers.add(_prepare);
   }
 
@@ -295,12 +298,63 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     Map<String, Object?> body,
   ) => _api.accounts(method, {...body, 'tenantId': tenantId});
 
+  /// Throws if [response], of a sign-in in [tenantId], says that the second
+  /// factor is needed. The exception has what it takes to go on: [complete]
+  /// receives the answer that the sign-in would have had without it.
+  void _checkSecondFactor(
+    Map<String, Object?> response, {
+    required String? tenantId,
+    required Future<UserCredentialPlatform> Function(Map<String, Object?>)
+    complete,
+  }) {
+    final pending = response['mfaPendingCredential'];
+    if (pending == null || response['idToken'] != null) return;
+    // Only those that can be used here.
+    final hints = _factorsOf(
+      response['mfaInfo'],
+    ).whereType<TotpMultiFactorInfo>().toList();
+    const code = 'second-factor-required';
+    if (hints.isEmpty) {
+      throw localError(
+        code,
+        'This account needs a second factor that firebase_auth_desktop_rest '
+        'does not support: only TOTP is.',
+      );
+    }
+    throw FirebaseAuthMultiFactorExceptionPlatform(
+      code: code,
+      message: 'This account needs a second factor to sign in.',
+      email: response['email'] as String?,
+      tenantId: tenantId,
+      resolver: _RestMultiFactorResolver(
+        hints,
+        finalize: (assertion) async {
+          final tokens = await _api.accounts('mfaSignIn:finalize', {
+            'mfaPendingCredential': pending,
+            'mfaEnrollmentId': assertion.enrollmentId,
+            'totpVerificationInfo': {'verificationCode': assertion.code},
+            'tenantId': tenantId,
+          });
+          return await complete(
+            {...response, ...tokens}..remove('mfaPendingCredential'),
+          );
+        },
+      ),
+    );
+  }
+
   /// Signs in the user of [response].
   Future<UserCredentialPlatform> _open(
     Map<String, Object?> response, {
     String? providerId,
     bool? isNewUser,
   }) async {
+    _checkSecondFactor(
+      response,
+      tenantId: tenantId,
+      complete: (response) =>
+          _open(response, providerId: providerId, isNewUser: isNewUser),
+    );
     final opened = Session.of(response);
     await _readAccount(opened);
     _restoring = null;

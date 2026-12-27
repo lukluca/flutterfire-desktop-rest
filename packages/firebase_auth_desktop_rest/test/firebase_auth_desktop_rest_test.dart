@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_auth_desktop_rest/firebase_auth_desktop_rest.dart';
+import 'package:firebase_auth_desktop_rest/src/auth_api.dart';
 import 'package:firebase_auth_desktop_rest/src/session_store.dart';
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart'
     show ActionCodeInfoOperation, FirebaseAuthPlatform;
@@ -47,6 +50,23 @@ Map<String, Object?> _error(String message) => {
   'error': {'code': 400, 'message': message},
 };
 
+/// A file that is there and cannot be deleted. Permissions would not do: they
+/// do not stop root, who may be running the tests.
+class _UndeletableFile extends Fake implements File {
+  @override
+  bool existsSync() => true;
+
+  @override
+  void deleteSync({bool recursive = false}) =>
+      throw const FileSystemException('Read-only file system');
+}
+
+/// What a file system without permissions, such as FAT, says of a directory.
+class _OpenToAll extends Fake implements FileStat {
+  @override
+  int get mode => 0x1ff;
+}
+
 void main() {
   late Directory sessions;
   late List<http.Request> requests;
@@ -73,9 +93,9 @@ void main() {
   }
 
   /// The app after a restart: only what is on the disk is left.
-  FirebaseAuth restarted() {
+  FirebaseAuth restarted({http.Client? client}) {
     final platform = FirebaseAuthRest(
-      client: MockClient(respond),
+      client: client ?? MockClient(respond),
       sessions: sessions,
     );
     FirebaseAuthPlatform.instance = platform;
@@ -109,6 +129,19 @@ void main() {
     email: 'ada@example.com',
     password: 'secret',
   )).user!;
+
+  /// Runs [body] and returns what it printed with `debugPrint`.
+  Future<List<String?>> printedBy(Future<void> Function() body) async {
+    final printed = <String?>[];
+    final original = debugPrint;
+    debugPrint = (message, {wrapWidth}) => printed.add(message);
+    try {
+      await body();
+    } finally {
+      debugPrint = original;
+    }
+    return printed;
+  }
 
   Iterable<File> files() =>
       sessions.existsSync() ? sessions.listSync().whereType<File>() : const [];
@@ -183,6 +216,73 @@ void main() {
       expect(user.metadata.creationTime!.millisecondsSinceEpoch, 1000);
       expect(user.providerData.single.providerId, 'password');
       expect(user.toString(), isNot(contains('refresh-ada')));
+    });
+
+    test('with a new email and password creates the user', () async {
+      answers['signUp'] = (_) => _tokens('ada');
+
+      final credential = await auth.createUserWithEmailAndPassword(
+        email: 'ada@example.com',
+        password: 'secret',
+      );
+
+      expect(bodyOf('signUp'), {
+        'email': 'ada@example.com',
+        'password': 'secret',
+        'returnSecureToken': true,
+      });
+      expect(credential.additionalUserInfo!.isNewUser, isTrue);
+      expect(credential.additionalUserInfo!.providerId, 'password');
+      expect(credential.user!.uid, 'ada');
+      expect(auth.currentUser!.email, 'ada@example.com');
+    });
+
+    test('with a custom token says whether the user is new', () async {
+      for (final isNewUser in [true, false]) {
+        answers['signInWithCustomToken'] = (_) => {
+          ..._tokens('ada', provider: 'custom'),
+          'isNewUser': isNewUser,
+        };
+
+        final credential = await auth.signInWithCustomToken('custom-token');
+
+        expect(bodyOf('signInWithCustomToken'), {
+          'token': 'custom-token',
+          'returnSecureToken': true,
+        });
+        expect(credential.additionalUserInfo!.isNewUser, isNewUser);
+        expect(auth.currentUser!.uid, 'ada');
+      }
+    });
+
+    test('again as the same user keeps the User objects valid', () async {
+      final before = await signIn();
+      final users = <User?>[];
+      final subscription = auth.authStateChanges().listen(users.add);
+      addTearDown(subscription.cancel);
+      answers['signInWithPassword'] = (_) => _tokens('ada', serial: 1);
+      account['displayName'] = 'Countess';
+
+      await signIn();
+      await pumpEventQueue();
+
+      expect(auth.currentUser!.displayName, 'Countess');
+      expect(await before.getIdToken(), _jwt('ada', serial: 1));
+      await before.reload();
+      expect(files().single.readAsStringSync(), contains('refresh-ada-1'));
+      // Only the user at the time of the subscription: nobody else signed in.
+      expect(users, hasLength(1));
+    });
+
+    test('as somebody else makes the User objects invalid', () async {
+      final before = await signIn();
+      answers['signInWithPassword'] = (_) => _tokens('bob');
+      account = {'localId': 'bob'};
+
+      await signIn();
+
+      expect(auth.currentUser!.uid, 'bob');
+      expect((await failureOf(before.getIdToken())).code, 'no-current-user');
     });
 
     test('anonymously twice keeps the same user', () async {
@@ -322,6 +422,33 @@ void main() {
       expect((await failureOf(signIn())).code, 'network-request-failed');
     });
 
+    test('no answer in time is network-request-failed, and the request is '
+        'aborted', () {
+      fakeAsync((async) {
+        var aborted = false;
+        auth = restarted(
+          client: MockClient.streaming((request, _) {
+            unawaited(
+              (request as http.Abortable).abortTrigger!.then(
+                (_) => aborted = true,
+              ),
+            );
+            return Completer<http.StreamedResponse>().future;
+          }),
+        );
+        FirebaseAuthException? error;
+        unawaited(failureOf(signIn()).then((failure) => error = failure));
+
+        async.elapse(AuthApi.timeout - const Duration(seconds: 1));
+        expect(error, isNull);
+        expect(aborted, isFalse);
+
+        async.elapse(const Duration(seconds: 1));
+        expect(error!.code, 'network-request-failed');
+        expect(aborted, isTrue);
+      });
+    });
+
     test('an answer that is not JSON is internal-error', () async {
       answers['signInWithPassword'] = (_) => '<html>';
 
@@ -360,6 +487,40 @@ void main() {
       expect(tokens.toSet(), {_jwt('ada', serial: serial)});
       expect(requests.last.url.host, 'securetoken.googleapis.com');
     });
+
+    for (final (moved, refreshes) in [
+      (const Duration(days: 300), 1),
+      (const Duration(minutes: 6), 1),
+      // Within the margin that is left before the end of the token.
+      (const Duration(minutes: 4), 0),
+    ]) {
+      test(
+        'a clock put back by ${moved.inMinutes} min after the token was saved '
+        'makes $refreshes refresh(es)',
+        () async {
+          await signIn();
+          final file = files().single;
+          final saved =
+              jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+          final expiresAt = saved['expiresAt']! as int;
+          saved['expiresAt'] = expiresAt + moved.inMilliseconds;
+          file.writeAsStringSync(jsonEncode(saved));
+          answers['token'] = (_) => {
+            'id_token': _jwt('ada', serial: 1),
+            'refresh_token': 'next',
+            'expires_in': '3600',
+          };
+          await restart();
+
+          final token = await auth.currentUser!.getIdToken();
+          await auth.currentUser!.getIdToken();
+
+          expect(token, _jwt('ada', serial: refreshes));
+          // The new expiration is right: the token is not refreshed again.
+          expect(count('token'), refreshes);
+        },
+      );
+    }
 
     test('has its claims and times', () async {
       final result = await (await signIn()).getIdTokenResult();
@@ -507,6 +668,36 @@ void main() {
       },
     );
 
+    test(
+      'a file that cannot be deleted does not prevent the sign-out',
+      () async {
+        final user = await signIn();
+
+        final printed = await printedBy(
+          () => IOOverrides.runZoned(
+            auth.signOut,
+            createFile: (_) => _UndeletableFile(),
+          ),
+        );
+
+        expect(printed.single, contains('could not be deleted'));
+        expect(auth.currentUser, isNull);
+        expect((await failureOf(user.getIdToken())).code, 'no-current-user');
+      },
+    );
+
+    test('nothing is written in a directory that stays open to the other '
+        'users', () async {
+      final printed = await printedBy(
+        () => IOOverrides.runZoned(signIn, statSync: (_) => _OpenToAll()),
+      );
+
+      expect(printed.single, contains('Other users can read it'));
+      expect(auth.currentUser!.uid, 'ada');
+      expect(sessions.existsSync(), isTrue);
+      expect(sessions.listSync(), isEmpty);
+    });
+
     test('the emulator has its own sessions', () async {
       await signIn();
 
@@ -601,6 +792,27 @@ void main() {
       expect(unlinked.code, 'no-such-provider');
     });
 
+    test('a provider is unlinked', () async {
+      (account['providerUserInfo']! as List).add({'providerId': 'google.com'});
+      final user = await signIn();
+      answers['update'] = (_) {
+        (account['providerUserInfo']! as List).removeLast();
+        return <String, Object?>{};
+      };
+
+      final after = await user.unlink('google.com');
+
+      expect(bodyOf('update'), {
+        'deleteProvider': ['google.com'],
+        'returnSecureToken': true,
+        'idToken': _jwt('ada'),
+      });
+      expect(after.providerData.single.providerId, 'password');
+      expect(auth.currentUser!.providerData.single.providerId, 'password');
+      // Without new tokens in the answer, the old ones are still good.
+      expect(await user.getIdToken(), _jwt('ada'));
+    });
+
     test('a credential of another account is refused, with its data', () async {
       final user = await signIn();
       answers['signInWithIdp'] = (_) => {
@@ -614,6 +826,23 @@ void main() {
 
       expect(error.code, 'credential-already-in-use');
       expect(error.credential, isNotNull);
+    });
+
+    test('reauthentication replaces the tokens', () async {
+      final user = await signIn();
+      answers['signInWithPassword'] = (_) => _tokens('ada', serial: 1);
+
+      final result = await user.reauthenticateWithCredential(
+        EmailAuthProvider.credential(
+          email: 'ada@example.com',
+          password: 'secret',
+        ),
+      );
+
+      expect(result.user!.uid, 'ada');
+      expect(result.additionalUserInfo!.isNewUser, isFalse);
+      expect(await user.getIdToken(), _jwt('ada', serial: 1));
+      expect(files().single.readAsStringSync(), contains('refresh-ada-1'));
     });
 
     test('reauthentication as somebody else is a mismatch', () async {
@@ -678,6 +907,49 @@ void main() {
         'email': 'ada@example.com',
         'continueUrl': 'https://example.com',
         'canHandleCodeInApp': true,
+      });
+    });
+
+    test('a password is reset', () async {
+      answers['sendOobCode'] = (_) => <String, Object?>{};
+      answers['resetPassword'] = (_) => <String, Object?>{};
+
+      await auth.sendPasswordResetEmail(email: 'ada@example.com');
+      await auth.confirmPasswordReset(code: 'code', newPassword: 'new');
+
+      expect(bodyOf('sendOobCode'), {
+        'requestType': 'PASSWORD_RESET',
+        'email': 'ada@example.com',
+      });
+      expect(bodyOf('resetPassword'), {
+        'oobCode': 'code',
+        'newPassword': 'new',
+      });
+    });
+
+    test('a code is applied', () async {
+      answers['update'] = (_) => <String, Object?>{};
+
+      await auth.applyActionCode('code');
+
+      expect(bodyOf('update'), {'oobCode': 'code'});
+    });
+
+    test('those of a user are sent with the ID token', () async {
+      final user = await signIn();
+      answers['sendOobCode'] = (_) => <String, Object?>{};
+
+      await user.sendEmailVerification();
+      expect(bodyOf('sendOobCode'), {
+        'requestType': 'VERIFY_EMAIL',
+        'idToken': _jwt('ada'),
+      });
+
+      await user.verifyBeforeUpdateEmail('new@example.com');
+      expect(bodyOf('sendOobCode'), {
+        'requestType': 'VERIFY_AND_CHANGE_EMAIL',
+        'newEmail': 'new@example.com',
+        'idToken': _jwt('ada'),
       });
     });
 

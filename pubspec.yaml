@@ -7,6 +7,8 @@ environment:
 workspace:
   - packages/cloud_functions_desktop_rest
   - packages/cloud_functions_desktop_rest/example
+  - packages/firebase_auth_desktop_rest
+  - packages/firebase_auth_desktop_rest/example
   - packages/firebase_core_desktop_rest
   - packages/firebase_core_desktop_rest/example
   - smoke_app

@@ -8,7 +8,7 @@ Unofficial: not made or endorsed by Google. Work in progress.
 | --- | --- | :-: | :-: |
 | [`firebase_core_desktop_rest`](packages/firebase_core_desktop_rest) | `firebase_core` | yes | no, use the official plugin |
 | [`cloud_functions_desktop_rest`](packages/cloud_functions_desktop_rest) | `cloud_functions` | yes | yes |
-| Authentication | `firebase_auth` | planned | planned, optional |
+| [`firebase_auth_desktop_rest`](packages/firebase_auth_desktop_rest) | `firebase_auth` | yes | no, use the official plugin |
 | Firestore | `cloud_firestore` | planned | no, use the official plugin |
 
 ## Use
@@ -18,22 +18,26 @@ Add the packages next to the official ones. Flutter registers them by itself on 
 ```yaml
 dependencies:
   firebase_core_desktop_rest: ^0.1.0 # needed on Linux
+  firebase_auth_desktop_rest: ^0.1.0 # needed on Linux to sign users in
   cloud_functions_desktop_rest: ^0.1.0
 ```
 
 - **Core:** Linux needs `firebase_core_desktop_rest`; without it `Firebase.initializeApp` fails with a `channel-error`. Windows uses the official `firebase_core`, so an app that does not target Linux can leave it out.
 - **Options:** on Linux `Firebase.initializeApp` needs its `options`. The FlutterFire CLI does not generate any for Linux; those of the Web or Windows app work.
-- **ID token:** calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call; a debug build prints a warning if it is not. `cloud_functions_desktop_rest` does not depend on `firebase_auth`, so an app that only uses Functions does not get it. Where `firebase_auth` has an implementation (Windows, today), use its current user:
+- **ID token:** calls carry no ID token until `CloudFunctionsRest.idTokenSource` is set, before the first call; a debug build prints a warning if it is not. `cloud_functions_desktop_rest` does not depend on `firebase_auth`, so an app that only uses Functions does not get it. An app with `firebase_auth` uses its current user:
 
   ```dart
   CloudFunctionsRest.idTokenSource = (app) async =>
       await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
   ```
 
-  Elsewhere (Linux, today), return a token obtained another way. An app that signs nobody in can set `(_) async => null` to silence the warning.
+  An app that signs nobody in can set `(_) async => null` to silence the warning.
+
+- **Session:** on Linux the signed-in user is kept in a file that only the user of the system can open, but that is not encrypted: see [`firebase_auth_desktop_rest`](packages/firebase_auth_desktop_rest#where-the-session-is-kept).
 
 ## Limits
 
+- **Authentication:** no sign-in in a browser window, phone numbers or multi-factor authentication on Linux.
 - **App Check:** no token is sent, because neither platform has an attestation provider. A function that enforces App Check refuses these calls.
 - **Streaming callables** are not implemented.
 - **Large unsigned integers:** a `UInt64Value` above 9223372036854775807, the largest Dart `int`, is returned as a `BigInt`; smaller ones are an `int`. A `BigInt` can be received but not sent: `cloud_functions` does not accept it as a parameter, so send it as a `String`.
@@ -45,6 +49,7 @@ dependencies:
 flutter pub get
 flutter analyze
 (cd packages/firebase_core_desktop_rest && flutter test)
+(cd packages/firebase_auth_desktop_rest && flutter test)
 (cd packages/cloud_functions_desktop_rest && flutter test)
 
 # With the Auth and Functions emulators (Firebase CLI and Node 22):
@@ -70,4 +75,4 @@ Each package has its own version and tag. To publish one:
    git push origin firebase_core_desktop_rest-v0.2.0
    ```
 
-GitHub Actions then publishes it on pub.dev, with no stored password. When one package needs the new version of the other, publish that one first.
+GitHub Actions then publishes it on pub.dev, with no stored password. When one package needs the new version of another, publish that one first.

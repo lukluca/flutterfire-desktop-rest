@@ -2,6 +2,10 @@
 // installs the packages. Run it with `tool/smoke-test.sh linux|windows`.
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore_desktop_rest/cloud_firestore_desktop_rest.dart';
+import 'package:cloud_firestore_platform_interface/cloud_firestore_platform_interface.dart'
+    show FirebaseFirestorePlatform;
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:cloud_functions_desktop_rest/cloud_functions_desktop_rest.dart';
 import 'package:cloud_functions_platform_interface/cloud_functions_platform_interface.dart'
@@ -38,9 +42,12 @@ void main() {
     functions = FirebaseFunctions.instanceFor(region: 'europe-west1')
       ..useFunctionsEmulator(_host, 5301);
     await FirebaseAuth.instance.useAuthEmulator(_host, 9399);
+    FirebaseFirestore.instance.useFirestoreEmulator(_host, 8380);
     // An earlier run may have left its session.
     await FirebaseAuth.instance.signOut();
     CloudFunctionsRest.idTokenSource = (app) async =>
+        await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
+    CloudFirestoreRest.idTokenSource = (app) async =>
         await FirebaseAuth.instanceFor(app: app).currentUser?.getIdToken();
   });
 
@@ -57,6 +64,12 @@ void main() {
       Platform.isLinux
           ? isA<FirebaseAuthRest>()
           : isNot(isA<FirebaseAuthRest>()),
+    );
+    expect(
+      FirebaseFirestorePlatform.instance,
+      Platform.isLinux
+          ? isA<CloudFirestoreRest>()
+          : isNot(isA<CloudFirestoreRest>()),
     );
   });
 
@@ -92,4 +105,22 @@ void main() {
 
     expect(result.data['uid'], credential.user!.uid);
   });
+
+  test(
+    'the signed-in user writes a document and reads it',
+    () async {
+      final credential = await FirebaseAuth.instance.signInAnonymously();
+      final document = FirebaseFirestore.instance.doc(
+        'users/${credential.user!.uid}',
+      );
+
+      await document.set({'text': 'è', 'at': FieldValue.serverTimestamp()});
+      final snapshot = await document.get();
+
+      expect(snapshot['text'], 'è');
+      expect(snapshot['at'], isA<Timestamp>());
+    },
+    // Windows has the official plugin, which is not for these tests.
+    skip: !Platform.isLinux,
+  );
 }

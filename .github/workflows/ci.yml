@@ -44,6 +44,12 @@ jobs:
         name: Install the Firebase CLI
         shell: bash
         run: npm install --global "firebase-tools@$FIREBASE_TOOLS_VERSION"
+      - &java
+        name: Use the Java 21 of the runner, for the Firestore emulator
+        shell: bash
+        run: |
+          echo "JAVA_HOME=${JAVA_HOME_21_X64:?}" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
       - run: flutter pub get
       - run: dart format --output=none --set-exit-if-changed .
       - run: flutter analyze
@@ -55,6 +61,9 @@ jobs:
         run: flutter test
       - name: Unit tests, cloud_functions_desktop_rest
         working-directory: packages/cloud_functions_desktop_rest
+        run: flutter test
+      - name: Unit tests, cloud_firestore_desktop_rest
+        working-directory: packages/cloud_firestore_desktop_rest
         run: flutter test
       - name: Install a keyring
         run: |
@@ -98,6 +107,7 @@ jobs:
       - *flutter
       - *node
       - *firebase
+      - *java
       - name: Install the Linux desktop toolchain
         if: matrix.platform == 'linux'
         run: |

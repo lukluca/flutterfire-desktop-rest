@@ -45,7 +45,7 @@ class Session {
         refreshToken,
         idToken,
         DateTime.fromMillisecondsSinceEpoch(expiresAt),
-      )..account = account,
+      ).._account = _fieldsInUse(account),
     _ => null,
   };
 
@@ -80,7 +80,19 @@ class Session {
   /// are kept.
   Map<String, Object?> get account => _account;
 
-  set account(Map<String, Object?> value) => _account = {
+  /// The number of the lookup that [account] comes from, 0 if it was read from
+  /// the disk.
+  int _lookup = 0;
+
+  /// Takes [account], the answer of the lookup number [lookup], unless the
+  /// answer of one sent later is already here.
+  void takeAccount(Map<String, Object?> account, {required int lookup}) {
+    if (lookup < _lookup) return;
+    _lookup = lookup;
+    _account = _fieldsInUse(account);
+  }
+
+  static Map<String, Object?> _fieldsInUse(Map<String, Object?> account) => {
     for (final field in const [
       'email',
       'emailVerified',
@@ -92,7 +104,7 @@ class Session {
       'lastLoginAt',
       'providerUserInfo',
     ])
-      field: ?value[field],
+      field: ?account[field],
   };
 
   /// The token to refresh the session with.
@@ -134,7 +146,7 @@ class Session {
     _idToken = other._idToken;
     _refreshToken = other._refreshToken;
     _expiresAt = other._expiresAt;
-    _account = other._account;
+    takeAccount(other._account, lookup: other._lookup);
   }
 
   /// What [Session.fromJson] reads.

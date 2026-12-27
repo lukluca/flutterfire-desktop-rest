@@ -53,6 +53,10 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   _RestUser? _currentUser;
   bool _persistent = true;
 
+  /// How many times an account was looked up. It is not kept by the session,
+  /// because a new sign-in of the same user is merged into the current one.
+  int _lookups = 0;
+
   @override
   FirebaseAuthPlatform delegateFor({required FirebaseApp app}) =>
       FirebaseAuthRest._(app, () => _client, _store).._restore();
@@ -213,12 +217,14 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   Future<void> _readAccount(Session session) => _onBehalfOf(session, (
     idToken,
   ) async {
+    // Numbered when sent: the answers can come in another order.
+    final lookup = ++_lookups;
     final response = await _api.accounts('lookup', {
       'idToken': idToken,
       'tenantId': session.tenantId,
     });
     if (response case {'users': [final Map<String, Object?> account, ...]}) {
-      session.account = account;
+      session.takeAccount(account, lookup: lookup);
     } else {
       throw authError('USER_NOT_FOUND');
     }

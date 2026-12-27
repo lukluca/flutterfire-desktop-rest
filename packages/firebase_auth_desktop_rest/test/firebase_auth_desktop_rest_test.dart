@@ -53,8 +53,8 @@ void main() {
   late List<http.Request> requests;
   late Map<String, Object?> account;
 
-  /// The answers by the last part of the path; an `error` is an HTTP 400. One
-  /// that is a future arrives when it completes.
+  /// The answers by the last part of the path; an `error` is an HTTP 400, and
+  /// a future is a slow answer.
   late Map<String, FutureOr<Object?> Function(Map<String, Object?> body)>
   answers;
   late FirebaseApp app;
@@ -112,6 +112,23 @@ void main() {
     email: 'ada@example.com',
     password: 'secret',
   )).user!;
+
+  /// Makes the next lookup read the account now, but answer only when the
+  /// result is completed.
+  Completer<void> delayNextLookup() {
+    final arrival = Completer<void>();
+    final lookup = answers['lookup']!;
+    answers['lookup'] = (_) {
+      answers['lookup'] = lookup;
+      final answer = {
+        'users': [
+          {...account},
+        ],
+      };
+      return arrival.future.then((_) => answer);
+    };
+    return arrival;
+  }
 
   Iterable<File> files() =>
       sessions.existsSync() ? sessions.listSync().whereType<File>() : const [];
@@ -751,6 +768,67 @@ void main() {
         'idToken': _jwt('ada'),
       });
       expect(auth.currentUser!.displayName, 'Countess');
+    });
+
+    group('an older answer does not replace a newer one:', () {
+      late User user;
+
+      setUp(() async {
+        user = await signIn();
+        answers['update'] = (body) {
+          account['displayName'] = body['displayName'];
+          return <String, Object?>{};
+        };
+      });
+
+      void expectCountess() {
+        expect(auth.currentUser!.displayName, 'Countess');
+        expect(files().single.readAsStringSync(), contains('Countess'));
+      }
+
+      test('a slow reload and a change of the profile', () async {
+        final arrival = delayNextLookup();
+        final reload = user.reload();
+        await pumpEventQueue();
+
+        await user.updateDisplayName('Countess');
+        expectCountess();
+        arrival.complete();
+        await reload;
+
+        expectCountess();
+        account['displayName'] = 'Lovelace';
+        await user.reload();
+        expect(auth.currentUser!.displayName, 'Lovelace');
+      });
+
+      test('a slow reload and a new sign-in of the same user', () async {
+        final arrival = delayNextLookup();
+        final reload = user.reload();
+        await pumpEventQueue();
+
+        account['displayName'] = 'Countess';
+        await signIn();
+        expectCountess();
+        arrival.complete();
+        await reload;
+
+        expectCountess();
+      });
+
+      test('a slow sign-in and a change of the profile', () async {
+        answers['signInWithPassword'] = (_) => _tokens('ada', serial: 1);
+        final arrival = delayNextLookup();
+        final again = signIn();
+        await pumpEventQueue();
+
+        await user.updateDisplayName('Countess');
+        arrival.complete();
+        await again;
+
+        expectCountess();
+        expect(await user.getIdToken(), _jwt('ada', serial: 1));
+      });
     });
 
     test('the tokens after a change of password replace the old ones, even if '

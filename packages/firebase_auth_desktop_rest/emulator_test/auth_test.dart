@@ -13,6 +13,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
+import '../test/fake_keyring.dart';
+
 const _project = 'demo-desktop-rest';
 const _password = 'secret-1';
 
@@ -87,7 +89,10 @@ void main() {
     final sessions = Directory.systemTemp.createTempSync('auth_test');
     addTearDown(() => sessions.deleteSync(recursive: true));
     FirebaseCoreRest.registerWith();
-    FirebaseAuthPlatform.instance = FirebaseAuthRest(sessions: sessions);
+    FirebaseAuthPlatform.instance = FirebaseAuthRest(
+      sessions: sessions,
+      keyring: FakeKeyring(),
+    );
     await Firebase.initializeApp(
       options: const FirebaseOptions(
         apiKey: 'demo',

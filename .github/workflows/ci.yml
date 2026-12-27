@@ -65,6 +65,12 @@ jobs:
       - name: Unit tests, cloud_firestore_desktop_rest
         working-directory: packages/cloud_firestore_desktop_rest
         run: flutter test
+      - name: Install a keyring
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
+      - name: Tests with a real keyring, firebase_auth_desktop_rest
+        run: tool/keyring-tests.sh
       - name: Emulator tests
         run: tool/with-emulators.sh bash ../tool/emulator-tests.sh
 

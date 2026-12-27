@@ -42,9 +42,19 @@ await FirebaseAuth.instance.signInWithEmailAndPassword(
 
 ## Where the session is kept
 
-The user stays signed in across restarts. The session, with its refresh token, is a file in `$XDG_DATA_HOME/firebase_auth_desktop_rest/<executable>` (by default under `~/.local/share`). Only the user of the system can open that directory, but **the file is not encrypted**: any program run by the same user can read it.
+The user stays signed in across restarts. The session, with its refresh token, is an encrypted file in `$XDG_DATA_HOME/firebase_auth_desktop_rest/<executable>` (by default under `~/.local/share`), which only the user of the system can open. The key is in the keyring of the desktop, such as GNOME Keyring or KWallet, reached over D-Bus with the Secret Service API.
 
-To keep the session in memory only, before the sign-in:
+So a copy of the home directory, such as a backup, does not give access to the account. It is no defence against a program that the same user runs while the keyring is unlocked: Linux keyrings generally do not tell one program from another.
+
+`Firebase.initializeApp` waits for the keyring, for 3 seconds at most, so `currentUser` is right as soon as it returns. The user is never asked to unlock it.
+
+**Without a keyring** (not installed, locked, or a machine with no desktop) the session is kept in memory only and ends with the app; a message in the log says so. A session stored earlier comes back at the next start with the keyring unlocked, unless somebody signs in or out before. To write the session in a file that is **not encrypted** instead, when there is no keyring:
+
+```dart
+FirebaseAuthRest.allowUnencryptedSession = true; // before Firebase.initializeApp
+```
+
+To keep the session in memory only, always, before the sign-in:
 
 ```dart
 await FirebaseAuth.instance.setPersistence(Persistence.NONE);

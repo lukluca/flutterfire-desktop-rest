@@ -6,7 +6,9 @@ import 'package:fake_async/fake_async.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_auth_desktop_rest/firebase_auth_desktop_rest.dart';
 import 'package:firebase_auth_desktop_rest/src/auth_api.dart';
+import 'package:firebase_auth_desktop_rest/src/keyring.dart';
 import 'package:firebase_auth_desktop_rest/src/otp_app.dart';
+import 'package:firebase_auth_desktop_rest/src/session.dart';
 import 'package:firebase_auth_desktop_rest/src/session_store.dart';
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart'
     show ActionCodeInfoOperation, FirebaseAuthPlatform;
@@ -18,6 +20,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+import 'fake_keyring.dart';
 
 var _appCount = 0;
 
@@ -70,6 +74,7 @@ class _OpenToAll extends Fake implements FileStat {
 
 void main() {
   late Directory sessions;
+  late FakeKeyring keyring;
   late List<http.Request> requests;
   late Map<String, Object?> account;
 
@@ -95,20 +100,22 @@ void main() {
     );
   }
 
-  /// The app after a restart: only what is on the disk is left.
-  FirebaseAuth restarted({http.Client? client}) {
-    final platform = FirebaseAuthRest(
+  void register({http.Client? client}) {
+    FirebaseAuthRest.registerWith();
+    FirebaseAuthPlatform.instance = FirebaseAuthRest(
       client: client ?? MockClient(respond),
       sessions: sessions,
+      keyring: keyring,
     );
-    FirebaseAuthPlatform.instance = platform;
-    return FirebaseAuth.instanceFor(app: app);
   }
 
+  /// The app after a restart: only what is on the disk, and in the keyring, is
+  /// left.
   Future<FirebaseAuth> restart() async {
     await app.delete();
+    register();
     app = await Firebase.initializeApp(name: app.name, options: app.options);
-    return auth = restarted();
+    return auth = FirebaseAuth.instanceFor(app: app);
   }
 
   Map<String, Object?> bodyOf(String method) {
@@ -166,12 +173,30 @@ void main() {
   Iterable<File> files() =>
       sessions.existsSync() ? sessions.listSync().whereType<File>() : const [];
 
+  /// What is stored, as another process would read it.
+  Future<Map<String, Object?>> stored() async {
+    final store = SessionStore(directory: sessions, keyring: keyring);
+    return (await store.read('key:${app.name}'))!.toJson();
+  }
+
+  File fileOf(String extension) => File(
+    '${sessions.path}/${Uri.encodeComponent('key:${app.name}')}$extension',
+  );
+
+  /// Leaves the session of Ada as version 0.1.0 did, in clear text.
+  void leavePlainFile() {
+    sessions.createSync();
+    final session = Session.of(_tokens('ada'))..takeAccount(account, lookup: 1);
+    fileOf('.json').writeAsStringSync(jsonEncode(session.toJson()));
+  }
+
   setUp(() async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final temporary = Directory.systemTemp.createTempSync('auth_test');
     addTearDown(() => temporary.deleteSync(recursive: true));
     sessions = Directory('${temporary.path}/sessions');
+    keyring = FakeKeyring();
     requests = [];
     account = {
       'localId': 'ada',
@@ -196,7 +221,7 @@ void main() {
       },
     };
     FirebaseCoreRest.registerWith();
-    FirebaseAuthRest.registerWith();
+    register();
     Firebase.delegatePackingProperty = FirebasePlatform.instance;
     app = await Firebase.initializeApp(
       name: 'app-${_appCount++}',
@@ -207,7 +232,7 @@ void main() {
         projectId: 'demo-project',
       ),
     );
-    auth = restarted();
+    auth = FirebaseAuth.instanceFor(app: app);
   });
 
   group('sign in', () {
@@ -290,7 +315,7 @@ void main() {
       expect(auth.currentUser!.displayName, 'Countess');
       expect(await before.getIdToken(), _jwt('ada', serial: 1));
       await before.reload();
-      expect(files().single.readAsStringSync(), contains('refresh-ada-1'));
+      expect((await stored())['refreshToken'], 'refresh-ada-1');
       // Only the user at the time of the subscription: nobody else signed in.
       expect(users, hasLength(1));
     });
@@ -441,7 +466,7 @@ void main() {
         'aborted', () {
       fakeAsync((async) {
         var aborted = false;
-        auth = restarted(
+        register(
           client: MockClient.streaming((request, _) {
             unawaited(
               (request as http.Abortable).abortTrigger!.then(
@@ -514,12 +539,13 @@ void main() {
         'makes $refreshes refresh(es)',
         () async {
           await signIn();
-          final file = files().single;
-          final saved =
-              jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+          final saved = await stored();
           final expiresAt = saved['expiresAt']! as int;
           saved['expiresAt'] = expiresAt + moved.inMilliseconds;
-          file.writeAsStringSync(jsonEncode(saved));
+          await SessionStore(
+            directory: sessions,
+            keyring: keyring,
+          ).write('key:${app.name}', Session.fromJson(saved)!);
           answers['token'] = (_) => {
             'id_token': _jwt('ada', serial: 1),
             'refresh_token': 'next',
@@ -828,7 +854,7 @@ void main() {
 
       expect(sessions.statSync().mode & 0x3f, 0);
       expect(files(), hasLength(1));
-      expect(files().single.readAsStringSync(), isNot(contains('hash')));
+      expect(jsonEncode(await stored()), isNot(contains('hash')));
     });
 
     test('signing out deletes the session', () async {
@@ -860,10 +886,14 @@ void main() {
       test('a damaged file is nobody signed in: $content', () async {
         await signIn();
         files().single.writeAsStringSync(content);
-
         await restart();
-
         expect(auth.currentUser, isNull);
+
+        files().single.deleteSync();
+        fileOf('.json').writeAsStringSync(content);
+        await restart();
+        expect(auth.currentUser, isNull);
+        expect(files(), isEmpty);
       });
     }
 
@@ -922,6 +952,183 @@ void main() {
       expect(files(), hasLength(2));
     });
 
+    test('what is stored is encrypted', () async {
+      await signIn();
+
+      final bytes = files().single.readAsBytesSync();
+      final text = latin1.decode(bytes);
+      expect(text, isNot(contains('refresh-ada')));
+      expect(text, isNot(contains('ada@example.com')));
+
+      // One altered bit is enough to refuse it.
+      bytes.last ^= 1;
+      files().single.writeAsBytesSync(bytes);
+      await restart();
+      expect(auth.currentUser, isNull);
+    });
+
+    test('the keyring is not asked until there is a session', () async {
+      await restart();
+      await auth.signOut();
+      await auth.setPersistence(Persistence.NONE);
+      await signIn();
+      expect(keyring.requests, 0);
+
+      await auth.setPersistence(Persistence.LOCAL);
+      await auth.currentUser!.reload();
+      expect(keyring.requests, 1);
+    });
+
+    test('a file in clear text is encrypted and deleted', () async {
+      leavePlainFile();
+
+      await restart();
+
+      expect(auth.currentUser!.uid, 'ada');
+      expect(files().single.path, fileOf('.session').path);
+      await restart();
+      expect(auth.currentUser!.uid, 'ada');
+    });
+
+    test('an app that was there before the registration gets its user '
+        'later', () async {
+      await signIn();
+      FirebaseCoreRest.initializers.clear();
+      await app.delete();
+      app = await Firebase.initializeApp(name: app.name, options: app.options);
+      auth = FirebaseAuth.instanceFor(app: app);
+
+      expect((await auth.authStateChanges().first)!.uid, 'ada');
+      expect(auth.currentUser!.uid, 'ada');
+    });
+
+    test('a sign-out while the session is being read wins', () async {
+      await signIn();
+      await auth.useAuthEmulator('127.0.0.1', 9399);
+      await signIn();
+      final users = <User?>[];
+      final subscription = auth.authStateChanges().listen(users.add);
+      addTearDown(subscription.cancel);
+      await pumpEventQueue();
+
+      final switched = auth.useAuthEmulator('127.0.0.1', 9399);
+      await auth.signOut();
+      await switched;
+      await pumpEventQueue();
+
+      expect(auth.currentUser, isNull);
+      expect(users.last, isNull);
+      expect(files(), hasLength(1));
+    });
+
+    group('without a keyring', () {
+      setUp(() => keyring.failure = const KeyringException('locked'));
+
+      test('the session ends with the app', () async {
+        expect((await signIn()).uid, 'ada');
+        expect(files(), isEmpty);
+
+        await restart();
+        expect(auth.currentUser, isNull);
+      });
+
+      test('a file in clear text is used once and deleted', () async {
+        leavePlainFile();
+
+        await restart();
+
+        expect(auth.currentUser!.uid, 'ada');
+        expect(files(), isEmpty);
+      });
+
+      test('clear text is written only if the app allows it, until there is a '
+          'keyring', () async {
+        FirebaseAuthRest.allowUnencryptedSession = true;
+        addTearDown(() => FirebaseAuthRest.allowUnencryptedSession = false);
+
+        await signIn();
+        expect(fileOf('.json').readAsStringSync(), contains('refresh-ada'));
+        await restart();
+        expect(auth.currentUser!.uid, 'ada');
+
+        keyring.failure = null;
+        await restart();
+        expect(auth.currentUser!.uid, 'ada');
+        expect(files().single.path, fileOf('.session').path);
+      });
+    });
+
+    group('when the keyring gets locked', () {
+      setUp(() async {
+        await signIn();
+        keyring.failure = const KeyringException('locked');
+        await restart();
+      });
+
+      test('the session waits for it to be unlocked', () async {
+        expect(auth.currentUser, isNull);
+        await auth.setPersistence(Persistence.LOCAL);
+
+        keyring.failure = null;
+        await restart();
+
+        expect(auth.currentUser!.uid, 'ada');
+      });
+
+      test('a sign-out deletes the session all the same', () async {
+        await auth.signOut();
+
+        expect(files(), isEmpty);
+      });
+
+      test('the session of somebody else does not leave the old one', () async {
+        answers['signInWithPassword'] = (_) => _tokens('bob');
+        await signIn();
+
+        expect(auth.currentUser!.uid, 'bob');
+        expect(files(), isEmpty);
+      });
+    });
+
+    test('a write that waits for the keyring does not bring back a session '
+        'that was deleted', () async {
+      final answer = keyring.delay = Completer();
+      final signingIn = signIn();
+      await pumpEventQueue();
+      expect(auth.currentUser!.uid, 'ada');
+
+      await auth.signOut();
+      answer.complete();
+      await signingIn;
+
+      expect(keyring.requests, 1);
+      expect(auth.currentUser, isNull);
+      expect(files(), isEmpty);
+    });
+
+    test('a keyring that does not answer blocks nothing for long', () async {
+      await signIn();
+      await app.delete();
+      register();
+      keyring.delay = Completer();
+      final options = app.options;
+
+      fakeAsync((async) {
+        var initialized = false;
+        unawaited(
+          Firebase.initializeApp(name: app.name, options: options).then((_) {
+            initialized = true;
+          }),
+        );
+        async.elapse(SessionStore.timeout);
+        expect(initialized, isTrue);
+      });
+
+      auth = FirebaseAuth.instanceFor(app: app);
+      expect(auth.currentUser, isNull);
+      expect(files(), hasLength(1));
+    });
+
     test('follows the XDG directories', () {
       String? path(Map<String, String> environment) =>
           SessionStore.defaultDirectory(environment, '/opt/app/my_app')?.path;
@@ -967,9 +1174,9 @@ void main() {
         };
       });
 
-      void expectCountess() {
+      Future<void> expectCountess() async {
         expect(auth.currentUser!.displayName, 'Countess');
-        expect(files().single.readAsStringSync(), contains('Countess'));
+        expect(jsonEncode(await stored()), contains('Countess'));
       }
 
       test('a slow reload and a change of the profile', () async {
@@ -978,11 +1185,11 @@ void main() {
         await pumpEventQueue();
 
         await user.updateDisplayName('Countess');
-        expectCountess();
+        await expectCountess();
         arrival.complete();
         await reload;
 
-        expectCountess();
+        await expectCountess();
         account['displayName'] = 'Lovelace';
         await user.reload();
         expect(auth.currentUser!.displayName, 'Lovelace');
@@ -995,11 +1202,11 @@ void main() {
 
         account['displayName'] = 'Countess';
         await signIn();
-        expectCountess();
+        await expectCountess();
         arrival.complete();
         await reload;
 
-        expectCountess();
+        await expectCountess();
       });
 
       test('a slow sign-in and a change of the profile', () async {
@@ -1012,7 +1219,7 @@ void main() {
         arrival.complete();
         await again;
 
-        expectCountess();
+        await expectCountess();
         expect(await user.getIdToken(), _jwt('ada', serial: 1));
       });
     });
@@ -1026,7 +1233,7 @@ void main() {
       await failureOf(user.updatePassword('new'));
 
       expect(await user.getIdToken(), _jwt('ada', serial: 1));
-      expect(files().single.readAsStringSync(), contains('refresh-ada-1'));
+      expect((await stored())['refreshToken'], 'refresh-ada-1');
     });
 
     test('a password is linked to an anonymous user', () async {
@@ -1112,7 +1319,7 @@ void main() {
       expect(result.user!.uid, 'ada');
       expect(result.additionalUserInfo!.isNewUser, isFalse);
       expect(await user.getIdToken(), _jwt('ada', serial: 1));
-      expect(files().single.readAsStringSync(), contains('refresh-ada-1'));
+      expect((await stored())['refreshToken'], 'refresh-ada-1');
     });
 
     test('reauthentication as somebody else is a mismatch', () async {

@@ -113,9 +113,23 @@ class Session {
   /// The last ID token.
   String get idToken => _idToken;
 
-  /// Whether the ID token is too close to its end to be used.
-  bool get isExpiring =>
-      DateTime.now().add(const Duration(minutes: 5)).isAfter(_expiresAt);
+  /// How long the server makes an ID token last.
+  static const _tokenLife = Duration(hours: 1);
+
+  /// How long before its end an ID token is replaced.
+  static const _margin = Duration(minutes: 5);
+
+  /// Whether the ID token is too close to its end to be used, or its end is
+  /// further away than a token can last: the clock was put back since the token
+  /// arrived, and there is no telling how old it is.
+  ///
+  /// The `exp` claim would not do: it is in the time of the server, and a clock
+  /// that is always wrong would make every token look expired, or none.
+  bool get isExpiring {
+    final left = _expiresAt.difference(DateTime.now());
+    // A clock put back by less than the margin does no harm.
+    return left < _margin || left > _tokenLife + _margin;
+  }
 
   /// The tenant of the user, `null` outside of the multi-tenant projects.
   String? get tenantId => _account['tenantId'] as String?;

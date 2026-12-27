@@ -117,10 +117,20 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   static bool _isRefusal(FirebaseAuthException error) =>
       const {'user-disabled', 'user-token-expired'}.contains(error.code);
 
+  /// Whether [session], after the server refused its tokens, goes on with other
+  /// ones: [replaced] tells if it has them.
+  ///
+  /// The refusal can arrive before the answer to the change of password that
+  /// caused it, which brings the new tokens: that answer is waited for.
+  Future<bool> _goesOn(Session session, bool Function() replaced) async {
+    if (!replaced()) await session.changesDone;
+    return replaced() && _isCurrent(session);
+  }
+
   /// Runs [request] with the ID token of [session], which ends if the server
   /// refuses it.
   ///
-  /// If the session has received another token in the meantime, as after a
+  /// If the session receives another token in the meantime, as after a
   /// change of password, only the old one was refused: the request is repeated
   /// with the new one.
   Future<T> _onBehalfOf<T>(
@@ -133,7 +143,7 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
         return await request(idToken);
       } on FirebaseAuthException catch (error) {
         if (!_isRefusal(error)) rethrow;
-        if (session.idToken == idToken || !_isCurrent(session)) {
+        if (!await _goesOn(session, () => session.idToken != idToken)) {
           _close(session);
           rethrow;
         }
@@ -158,7 +168,7 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     } on FirebaseAuthException catch (error) {
       if (!_isRefusal(error)) rethrow;
       // Only the old token was refused: the newer ones are the result.
-      if (session.refreshToken != before && _isCurrent(session)) return;
+      if (await _goesOn(session, () => session.refreshToken != before)) return;
       _close(session);
       rethrow;
     }
@@ -170,6 +180,21 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     }
     _publish(session, ofToken: true);
   }
+
+  /// Like [_onBehalfOf], for a [request] whose answer can carry new tokens.
+  /// They are taken at once: the old ones may be revoked.
+  Future<Map<String, Object?>> _change(
+    Session session,
+    Future<Map<String, Object?>> Function(String idToken) request,
+  ) => _onBehalfOf(
+    session,
+    (idToken) => session.during(
+      request(idToken).then((response) {
+        session.takeTokens(response);
+        return response;
+      }),
+    ),
+  );
 
   /// Calls `accounts:<method>` with the ID token of [session].
   Future<Map<String, Object?>> _callAs(

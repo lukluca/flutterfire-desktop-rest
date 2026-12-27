@@ -491,6 +491,85 @@ void main() {
     });
   });
 
+  group('a request that fails before the answer to a change of password', () {
+    late User user;
+    late Completer<Object?> change;
+
+    setUp(() async {
+      user = await signIn();
+      change = Completer();
+      answers['update'] = (_) => change.future;
+      answers['token'] = (_) => _error('TOKEN_EXPIRED');
+      answers['lookup'] = (body) => body['idToken'] == _jwt('ada')
+          ? _error('TOKEN_EXPIRED')
+          : {
+              'users': [account],
+            };
+    });
+
+    test('waits for the new tokens', () async {
+      final update = user.updatePassword('secret2');
+      final reload = user.reload();
+      final token = user.getIdToken(true);
+      await pumpEventQueue();
+      expect(auth.currentUser, isNotNull);
+      change.complete(_tokens('ada', serial: 1));
+      await Future.wait([update, reload]);
+
+      expect(await token, _jwt('ada', serial: 1));
+      expect(auth.currentUser, isNotNull);
+      expect((await restart()).currentUser, isNotNull);
+    });
+
+    test('waits for the new tokens of a password that is linked', () async {
+      account['providerUserInfo'] = <Object?>[];
+      final lookup = answers['lookup']!;
+      answers['lookup'] = (_) => {
+        'users': [account],
+      };
+      answers['signUp'] = (_) => change.future;
+
+      final link = user.linkWithCredential(
+        EmailAuthProvider.credential(email: 'ada@example.com', password: 'x'),
+      );
+      await pumpEventQueue();
+      expect(count('signUp'), 1);
+      answers['lookup'] = lookup;
+      final reload = user.reload();
+      await pumpEventQueue();
+      change.complete(_tokens('ada', serial: 1));
+      await Future.wait([link, reload]);
+
+      expect(auth.currentUser, isNotNull);
+    });
+
+    test('ends the session if the change fails', () async {
+      final update = failureOf(user.updatePassword('secret2'));
+      final reload = failureOf(user.reload());
+      await pumpEventQueue();
+      change.complete(const SocketException('down'));
+
+      expect((await update).code, 'network-request-failed');
+      expect((await reload).code, 'user-token-expired');
+      expect(auth.currentUser, isNull);
+      expect(files(), isEmpty);
+    });
+
+    test('two changes that are both refused do not wait forever', () async {
+      final updates = [
+        failureOf(user.updatePassword('secret2')),
+        failureOf(user.updateDisplayName('Ada L.')),
+      ];
+      await pumpEventQueue();
+      change.complete(_error('TOKEN_EXPIRED'));
+
+      for (final error in await Future.wait(updates)) {
+        expect(error.code, 'user-token-expired');
+      }
+      expect(auth.currentUser, isNull);
+    });
+  });
+
   test('a reload refused without new tokens ends the session', () async {
     // The token is refreshed by the reload itself, and is still refused.
     answers['signInWithPassword'] = (_) => _tokens('ada', expiresIn: 60);

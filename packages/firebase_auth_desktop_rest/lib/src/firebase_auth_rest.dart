@@ -578,8 +578,8 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   @override
   Future<void> signOut() async {
     _restoring = null;
-    _close(_session);
-    // Also one that could not be read, because the keyring is locked.
+    if (_session case final session?) return _close(session);
+    // There may be one that could not be read, because the keyring is locked.
     await _store.delete(_storeKey);
   }
 

@@ -113,19 +113,31 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     _changes.add((user: null, ofUser: true, ofToken: true));
   }
 
-  /// Runs a request made on behalf of [session], which ends if the server says
-  /// that it is no longer valid.
+  /// Whether [error] says that the tokens of the user are no longer valid.
+  static bool _isRefusal(FirebaseAuthException error) =>
+      const {'user-disabled', 'user-token-expired'}.contains(error.code);
+
+  /// Runs [request] with the ID token of [session], which ends if the server
+  /// refuses it.
+  ///
+  /// If the session has received another token in the meantime, as after a
+  /// change of password, only the old one was refused: the request is repeated
+  /// with the new one.
   Future<T> _onBehalfOf<T>(
     Session session,
-    Future<T> Function() request,
+    Future<T> Function(String idToken) request,
   ) async {
-    try {
-      return await request();
-    } on FirebaseAuthException catch (error) {
-      if (const {'user-disabled', 'user-token-expired'}.contains(error.code)) {
-        _close(session);
+    while (true) {
+      final idToken = await _idToken(session);
+      try {
+        return await request(idToken);
+      } on FirebaseAuthException catch (error) {
+        if (!_isRefusal(error)) rethrow;
+        if (session.idToken == idToken || !_isCurrent(session)) {
+          _close(session);
+          rethrow;
+        }
       }
-      rethrow;
     }
   }
 
@@ -138,9 +150,18 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     return session.idToken;
   }
 
-  Future<void> _refresh(Session session) => _onBehalfOf(session, () async {
+  Future<void> _refresh(Session session) async {
     final before = session.refreshToken;
-    final response = await _api.refresh(before);
+    final Map<String, Object?> response;
+    try {
+      response = await _api.refresh(before);
+    } on FirebaseAuthException catch (error) {
+      if (!_isRefusal(error)) rethrow;
+      // Only the old token was refused: the newer ones are the result.
+      if (session.refreshToken != before && _isCurrent(session)) return;
+      _close(session);
+      rethrow;
+    }
     // Another request, such as a change of password, may have brought newer
     // tokens in the meantime.
     if (session.refreshToken != before) return;
@@ -148,7 +169,7 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
       throw localError('internal-error', 'The server sent no tokens.');
     }
     _publish(session, ofToken: true);
-  });
+  }
 
   /// Calls `accounts:<method>` with the ID token of [session].
   Future<Map<String, Object?>> _callAs(
@@ -157,16 +178,18 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     Map<String, Object?> body = const {},
   ]) => _onBehalfOf(
     session,
-    () async => await _api.accounts(method, {
+    (idToken) => _api.accounts(method, {
       ...body,
-      'idToken': await _idToken(session),
+      'idToken': idToken,
       'tenantId': session.tenantId,
     }),
   );
 
-  Future<void> _readAccount(Session session) => _onBehalfOf(session, () async {
+  Future<void> _readAccount(Session session) => _onBehalfOf(session, (
+    idToken,
+  ) async {
     final response = await _api.accounts('lookup', {
-      'idToken': await _idToken(session),
+      'idToken': idToken,
       'tenantId': session.tenantId,
     });
     if (response case {'users': [final Map<String, Object?> account, ...]}) {

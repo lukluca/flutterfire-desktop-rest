@@ -112,9 +112,9 @@ class _RestUser extends UserPlatform {
     }
     final response = await _auth._onBehalfOf(
       session,
-      () async => await _auth._exchange(
+      (idToken) => _auth._exchange(
         credential,
-        linkTo: await _auth._idToken(session),
+        linkTo: idToken,
         tenantId: session.tenantId,
       ),
     );

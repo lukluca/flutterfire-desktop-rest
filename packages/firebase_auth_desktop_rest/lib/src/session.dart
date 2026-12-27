@@ -18,14 +18,7 @@ class Session {
         _uidOf(idToken),
         refreshToken,
         idToken,
-        _expiration(response['expiresIn']),
-      );
-    }
-    if (response.containsKey('mfaPendingCredential')) {
-      throw localError(
-        'second-factor-required',
-        'This account needs a second factor, which '
-            'firebase_auth_desktop_rest does not support.',
+        _expiration(response['expiresIn'], idToken),
       );
     }
     throw localError('internal-error', 'The server sent no tokens.');
@@ -103,6 +96,7 @@ class Session {
       'createdAt',
       'lastLoginAt',
       'providerUserInfo',
+      'mfaInfo',
     ])
       field: ?account[field],
   };
@@ -151,7 +145,10 @@ class Session {
     if (idToken is! String || refreshToken is! String) return false;
     _idToken = idToken;
     _refreshToken = refreshToken;
-    _expiresAt = _expiration(response['expiresIn'] ?? response['expires_in']);
+    _expiresAt = _expiration(
+      response['expiresIn'] ?? response['expires_in'],
+      idToken,
+    );
     return true;
   }
 
@@ -235,8 +232,17 @@ class Session {
 
   int? _timestamp(String field) => int.tryParse('${_account[field]}');
 
-  static DateTime _expiration(Object? seconds) =>
-      DateTime.now().add(Duration(seconds: int.tryParse('$seconds') ?? 0));
+  /// The end of [idToken], which lasts [seconds]. The answers about the second
+  /// factors do not tell them: then they come from the token itself.
+  static DateTime _expiration(Object? seconds, String idToken) {
+    var life = int.tryParse('$seconds');
+    if (life == null) {
+      if (claimsOf(idToken) case {'iat': final int from, 'exp': final int to}) {
+        life = to - from;
+      }
+    }
+    return DateTime.now().add(Duration(seconds: life ?? 0));
+  }
 
   static String _uidOf(String idToken) => switch (claimsOf(idToken)['sub']) {
     final String uid => uid,

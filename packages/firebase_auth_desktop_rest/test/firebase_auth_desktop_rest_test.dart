@@ -6,6 +6,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_auth_desktop_rest/firebase_auth_desktop_rest.dart';
 import 'package:firebase_auth_desktop_rest/src/auth_api.dart';
+import 'package:firebase_auth_desktop_rest/src/otp_app.dart';
 import 'package:firebase_auth_desktop_rest/src/session_store.dart';
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart'
     show ActionCodeInfoOperation, FirebaseAuthPlatform;
@@ -195,6 +196,7 @@ void main() {
       },
     };
     FirebaseCoreRest.registerWith();
+    FirebaseAuthRest.registerWith();
     Firebase.delegatePackingProperty = FirebasePlatform.instance;
     app = await Firebase.initializeApp(
       name: 'app-${_appCount++}',
@@ -379,12 +381,6 @@ void main() {
         expect(auth.currentUser, isNull);
       },
     );
-
-    test('a second factor is a clear error', () async {
-      answers['signInWithPassword'] = (_) => {'mfaPendingCredential': 'x'};
-
-      expect((await failureOf(signIn())).code, 'second-factor-required');
-    });
 
     test('with a phone number is not implemented', () {
       expect(
@@ -1161,6 +1157,311 @@ void main() {
 
       expect(auth.currentUser, isNull);
       expect(files(), isEmpty);
+    });
+  });
+
+  group('second factor', () {
+    const totp = {
+      'mfaEnrollmentId': 'totp-1',
+      'displayName': 'Phone app',
+      'enrolledAt': '2026-12-25T10:00:00.500Z',
+      'totpInfo': <String, Object?>{},
+    };
+    const sms = {
+      'mfaEnrollmentId': 'sms-1',
+      'phoneInfo': '+*******1234',
+      'enrolledAt': '2026-12-25T10:00:00Z',
+    };
+
+    /// The answers about the second factors do not have `expiresIn`.
+    Map<String, Object?> tokens(String uid, {int serial = 1}) =>
+        _tokens(uid, serial: serial)..remove('expiresIn');
+
+    Map<String, Object?> pending(List<Object?> factors) => {
+      'localId': 'ada',
+      'email': 'ada@example.com',
+      'mfaPendingCredential': 'pending',
+      'mfaInfo': factors,
+    };
+
+    Future<FirebaseAuthMultiFactorException> challengeOf(
+      Future<Object?> call,
+    ) async => await failureOf(call) as FirebaseAuthMultiFactorException;
+
+    Future<TotpSecret> newSecret(User user) async {
+      answers['start'] = (_) => {
+        'totpSessionInfo': {
+          'sharedSecretKey': 'SECRET',
+          'verificationCodeLength': 6,
+          'hashingAlgorithm': 'SHA1',
+          'periodSec': 30,
+          'sessionInfo': 'session',
+          'finalizeEnrollmentTime': '2026-12-25T10:05:00Z',
+        },
+      };
+      return await TotpMultiFactorGenerator.generateSecret(
+        await user.multiFactor.getSession(),
+      );
+    }
+
+    test('a secret is generated, with its QR code', () async {
+      final secret = await newSecret(await signIn());
+
+      expect(
+        requests.last.url.toString(),
+        'https://identitytoolkit.googleapis.com/v2/accounts/'
+        'mfaEnrollment:start?key=key',
+      );
+      expect(bodyOf('mfaEnrollment:start'), {
+        'idToken': _jwt('ada'),
+        'totpEnrollmentInfo': <String, Object?>{},
+      });
+      expect(secret.secretKey, 'SECRET');
+      expect(secret.codeLength, 6);
+      expect(secret.codeIntervalSeconds, 30);
+      expect(secret.hashingAlgorithm, 'SHA1');
+      expect(
+        secret.enrollmentCompletionDeadline!.toUtc(),
+        DateTime.utc(2026, 12, 25, 10, 5),
+      );
+      const end = '&algorithm=SHA1&digits=6&period=30';
+      expect(
+        await secret.generateQrCodeUrl(
+          accountName: 'Ada & C',
+          issuer: 'My:App',
+        ),
+        'otpauth://totp/My%3AApp:Ada%20%26%20C?secret=SECRET'
+        '&issuer=My%3AApp$end',
+      );
+      expect(
+        await secret.generateQrCodeUrl(),
+        'otpauth://totp/${app.name}:ada%40example.com?secret=SECRET'
+        '&issuer=${app.name}$end',
+      );
+    });
+
+    test('is enrolled and unenrolled, and the new tokens are taken', () async {
+      final user = await signIn();
+      final secret = await newSecret(user);
+      answers['finalize'] = (_) {
+        account['mfaInfo'] = [totp];
+        return tokens('ada');
+      };
+      expect(await user.multiFactor.getEnrolledFactors(), isEmpty);
+
+      await user.multiFactor.enroll(
+        await TotpMultiFactorGenerator.getAssertionForEnrollment(
+          secret,
+          '123456',
+        ),
+        displayName: 'Phone app',
+      );
+
+      expect(bodyOf('mfaEnrollment:finalize'), {
+        'idToken': _jwt('ada'),
+        'displayName': 'Phone app',
+        'totpVerificationInfo': {
+          'sessionInfo': 'session',
+          'verificationCode': '123456',
+        },
+      });
+      expect(await user.getIdToken(), _jwt('ada', serial: 1));
+      expect(count('token'), 0, reason: 'the life of the token is known');
+      await restart();
+      final restored = auth.currentUser!;
+      final factor = (await restored.multiFactor.getEnrolledFactors()).single;
+      expect(factor, isA<TotpMultiFactorInfo>());
+      expect(factor.uid, 'totp-1');
+      expect(factor.factorId, 'totp');
+      expect(factor.displayName, 'Phone app');
+      expect(
+        factor.enrollmentTimestamp,
+        DateTime.utc(2026, 12, 25, 10).millisecondsSinceEpoch / 1000 + 0.5,
+      );
+
+      answers['withdraw'] = (_) {
+        account.remove('mfaInfo');
+        return tokens('ada', serial: 2);
+      };
+      await restored.multiFactor.unenroll(multiFactorInfo: factor);
+
+      expect(bodyOf('mfaEnrollment:withdraw'), {
+        'idToken': _jwt('ada', serial: 1),
+        'mfaEnrollmentId': 'totp-1',
+      });
+      expect(await restored.getIdToken(), _jwt('ada', serial: 2));
+      expect(await restored.multiFactor.getEnrolledFactors(), isEmpty);
+    });
+
+    for (final (message, code) in [
+      ('INVALID_CODE', 'invalid-verification-code'),
+      ('UNVERIFIED_EMAIL : Need to verify email first.', 'unverified-email'),
+      ('CREDENTIAL_TOO_OLD_LOGIN_AGAIN', 'requires-recent-login'),
+      ('TOO_MANY_ATTEMPTS_TRY_LATER', 'too-many-requests'),
+      ('OPERATION_NOT_ALLOWED : TOTP is off.', 'operation-not-allowed'),
+    ]) {
+      test('$message in the enrollment is $code', () async {
+        final user = await signIn();
+        final secret = await newSecret(user);
+        answers['finalize'] = (_) => _error(message);
+
+        final error = await failureOf(
+          user.multiFactor.enroll(
+            await TotpMultiFactorGenerator.getAssertionForEnrollment(
+              secret,
+              '1',
+            ),
+          ),
+        );
+
+        expect(error.code, code);
+        expect(auth.currentUser, isNotNull);
+      });
+    }
+
+    test('its removal keeps the user signed in if another request is refused '
+        'in the meantime', () async {
+      final user = await signIn();
+      final arrival = Completer<void>();
+      answers['withdraw'] = (_) => arrival.future.then((_) => tokens('ada'));
+      answers['lookup'] = (body) => body['idToken'] == _jwt('ada')
+          ? _error('TOKEN_EXPIRED')
+          : {
+              'users': [account],
+            };
+
+      final removal = user.multiFactor.unenroll(factorUid: 'totp-1');
+      final reload = user.reload();
+      await pumpEventQueue();
+      arrival.complete();
+      await Future.wait([removal, reload]);
+
+      expect(await auth.currentUser!.getIdToken(), _jwt('ada', serial: 1));
+    });
+
+    test('completes a sign-in, also after a wrong code', () async {
+      auth.tenantId = 'tenant';
+      answers['signInWithPassword'] = (_) => pending([sms, totp]);
+
+      final challenge = await challengeOf(signIn());
+
+      expect(challenge.code, 'second-factor-required');
+      expect(challenge.email, 'ada@example.com');
+      expect(auth.currentUser, isNull);
+      final hint = challenge.resolver.hints.single;
+      expect(hint, isA<TotpMultiFactorInfo>());
+
+      Future<UserCredential> resolve(String code) async =>
+          await challenge.resolver.resolveSignIn(
+            await TotpMultiFactorGenerator.getAssertionForSignIn(
+              hint.uid,
+              code,
+            ),
+          );
+      answers['finalize'] = (_) => _error('INVALID_CODE');
+      expect(
+        (await failureOf(resolve('000000'))).code,
+        'invalid-verification-code',
+      );
+      expect(auth.currentUser, isNull);
+
+      answers['finalize'] = (_) => tokens('ada');
+      final credential = await resolve('123456');
+
+      expect(
+        requests.map((request) => request.url.path),
+        contains(endsWith('/v2/accounts/mfaSignIn:finalize')),
+      );
+      expect(bodyOf('mfaSignIn:finalize'), {
+        'mfaPendingCredential': 'pending',
+        'mfaEnrollmentId': 'totp-1',
+        'totpVerificationInfo': {'verificationCode': '123456'},
+        'tenantId': 'tenant',
+      });
+      expect(credential.user!.uid, 'ada');
+      expect(credential.additionalUserInfo!.providerId, 'password');
+      expect(await auth.currentUser!.getIdToken(), _jwt('ada', serial: 1));
+      expect(count('token'), 0);
+    });
+
+    test('completes a reauthentication of the same user only', () async {
+      final user = await signIn();
+      answers['signInWithPassword'] = (_) => pending([totp]);
+      final challenge = await challengeOf(
+        user.reauthenticateWithCredential(
+          EmailAuthProvider.credential(email: 'ada@example.com', password: 'x'),
+        ),
+      );
+      final assertion = await TotpMultiFactorGenerator.getAssertionForSignIn(
+        'totp-1',
+        '123456',
+      );
+
+      answers['finalize'] = (_) => tokens('bob');
+      final other = await failureOf(
+        challenge.resolver.resolveSignIn(assertion),
+      );
+      expect(other.code, 'user-mismatch');
+      expect(await user.getIdToken(), _jwt('ada'));
+
+      answers['finalize'] = (_) => tokens('ada');
+      await challenge.resolver.resolveSignIn(assertion);
+      expect(await user.getIdToken(), _jwt('ada', serial: 1));
+    });
+
+    test('by SMS only is a clear error, without a resolver', () async {
+      answers['signInWithPassword'] = (_) => pending([sms]);
+
+      final error = await failureOf(signIn());
+
+      expect(error, isNot(isA<FirebaseAuthMultiFactorException>()));
+      expect(error.code, 'second-factor-required');
+      expect(error.message, contains('TOTP'));
+    });
+
+    test('by SMS cannot be enrolled', () async {
+      final user = await signIn();
+
+      expect(
+        user.multiFactor.enroll(
+          PhoneMultiFactorGenerator.getAssertion(
+            PhoneAuthProvider.credential(verificationId: 'x', smsCode: '1'),
+          ),
+        ),
+        throwsUnimplementedError,
+      );
+    });
+
+    test('is of the user who is signed in', () async {
+      final user = await signIn();
+      final session = await user.multiFactor.getSession();
+      await auth.signOut();
+
+      for (final call in [
+        user.multiFactor.getSession(),
+        user.multiFactor.getEnrolledFactors(),
+        user.multiFactor.unenroll(factorUid: 'totp-1'),
+        TotpMultiFactorGenerator.generateSecret(session),
+      ]) {
+        expect((await failureOf(call)).code, 'no-current-user');
+      }
+    });
+
+    test('the URL of the secret is opened in an app', () async {
+      final folder = sessions.parent.path;
+      final script = File('$folder/open')
+        ..writeAsStringSync('#!/bin/sh\necho "\$1" > "$folder/url"\n');
+      Process.runSync('chmod', ['700', script.path]);
+      const url = 'otpauth://totp/a:b?secret=S';
+
+      await openOtpUrl(url, command: script.path);
+
+      expect(File('$folder/url').readAsStringSync().trim(), url);
+      for (final command in ['false', '$folder/missing']) {
+        final error = await failureOf(openOtpUrl(url, command: command));
+        expect(error.code, 'internal-error');
+      }
+      expect(openOtpUrl('https://example.com'), throwsArgumentError);
     });
   });
 

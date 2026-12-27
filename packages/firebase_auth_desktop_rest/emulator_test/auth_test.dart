@@ -35,6 +35,42 @@ Future<({String code, String link})> _lastEmailTo(String email) async {
   return (code: last['oobCode']! as String, link: last['oobLink']! as String);
 }
 
+/// Gives an SMS second factor to the user of [idToken].
+Future<void> _enrollSms(String? idToken) async {
+  const server = 'http://127.0.0.1:9399';
+  Future<Map<String, Object?>> enrollment(
+    String step,
+    Map<String, Object?> body,
+  ) async {
+    final response = await http.post(
+      Uri.parse(
+        '$server/identitytoolkit.googleapis.com/v2/accounts/'
+        'mfaEnrollment:$step?key=demo',
+      ),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({...body, 'idToken': idToken}),
+    );
+    expect(response.statusCode, 200, reason: response.body);
+    return jsonDecode(response.body) as Map<String, Object?>;
+  }
+
+  final started = await enrollment('start', {
+    'phoneEnrollmentInfo': {'phoneNumber': '+15555550100'},
+  });
+  final session = (started['phoneSessionInfo']! as Map)['sessionInfo'];
+  final sent = await http.get(
+    Uri.parse('$server/emulator/v1/projects/$_project/verificationCodes'),
+  );
+  final codes = (jsonDecode(sent.body) as Map)['verificationCodes'] as List;
+  final code = codes.cast<Map<String, Object?>>().lastWhere(
+    (code) => code['sessionInfo'] == session,
+  )['code'];
+  await enrollment('finalize', {
+    'displayName': 'SMS',
+    'phoneVerificationInfo': {'sessionInfo': session, 'code': code},
+  });
+}
+
 Matcher _failsWith(String code) =>
     throwsA(isA<FirebaseAuthException>().having((e) => e.code, 'code', code));
 
@@ -147,6 +183,39 @@ void main() {
     await user.reauthenticateWithCredential(
       EmailAuthProvider.credential(email: email, password: 'secret-2'),
     );
+  });
+
+  test('a second factor is listed, required and removed', () async {
+    final email = _newEmail();
+    final user = await register(email);
+    await user.sendEmailVerification();
+    await auth.applyActionCode((await _lastEmailTo(email)).code);
+    await user.getIdToken(true);
+    // The emulator has only SMS, which the package cannot enroll.
+    await _enrollSms(await user.getIdToken());
+    await user.reload();
+
+    final factor = (await user.multiFactor.getEnrolledFactors()).single;
+    expect(factor, isA<PhoneMultiFactorInfo>());
+    expect(factor.displayName, 'SMS');
+    expect(factor.enrollmentTimestamp, greaterThan(0));
+    await expectLater(
+      auth.signInWithEmailAndPassword(email: email, password: _password),
+      throwsA(
+        isA<FirebaseAuthException>()
+            .having((e) => e.code, 'code', 'second-factor-required')
+            .having(
+              (e) => e,
+              'type',
+              isNot(isA<FirebaseAuthMultiFactorException>()),
+            ),
+      ),
+    );
+
+    await user.multiFactor.unenroll(multiFactorInfo: factor);
+
+    expect(await user.multiFactor.getEnrolledFactors(), isEmpty);
+    await auth.signInWithEmailAndPassword(email: email, password: _password);
   });
 
   test('a custom token opens a session', () async {

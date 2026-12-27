@@ -25,13 +25,14 @@ class AuthApi {
   /// How long a request may take.
   static const timeout = Duration(seconds: 30);
 
-  /// Calls `accounts:<method>`.
+  /// Calls `accounts:<method>`, or `accounts/<method>` if [method] is one of a
+  /// resource, such as `mfaSignIn:finalize`: those are in the version 2.
   Future<Map<String, Object?>> accounts(
     String method,
     Map<String, Object?> body,
   ) => _post(
     'identitytoolkit.googleapis.com',
-    '/v1/accounts:$method',
+    method.contains(':') ? '/v2/accounts/$method' : '/v1/accounts:$method',
     'application/json',
     // The server refuses a null.
     jsonEncode({...body}..removeWhere((_, value) => value == null)),

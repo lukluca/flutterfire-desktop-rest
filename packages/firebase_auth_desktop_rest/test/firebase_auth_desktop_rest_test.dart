@@ -444,6 +444,200 @@ void main() {
     });
   });
 
+  group('a request that fails after a change of password', () {
+    late User user;
+    late Completer<Object?> lateAnswer;
+
+    setUp(() async {
+      user = await signIn();
+      lateAnswer = Completer();
+      answers['update'] = (_) => _tokens('ada', serial: 1);
+    });
+
+    /// Has the lookups with the old token answered by [lateAnswer], the ones
+    /// with the new token by [current].
+    void holdLookup({Object? Function()? current}) =>
+        answers['lookup'] = (body) => body['idToken'] == _jwt('ada')
+        ? lateAnswer.future
+        : current?.call() ??
+              {
+                'users': [account],
+              };
+
+    test('a refresh gives the new token', () async {
+      answers['token'] = (_) => lateAnswer.future;
+
+      final token = user.getIdToken(true);
+      await user.updatePassword('secret2');
+      lateAnswer.complete(_error('TOKEN_EXPIRED'));
+
+      expect(await token, _jwt('ada', serial: 1));
+      expect(auth.currentUser, isNotNull);
+      expect((await restart()).currentUser, isNotNull);
+    });
+
+    test('a reload is repeated with the new token', () async {
+      holdLookup();
+
+      final reload = user.reload();
+      await user.updatePassword('secret2');
+      account['displayName'] = 'Ada L.';
+      lateAnswer.complete(_error('TOKEN_EXPIRED'));
+      await reload;
+
+      expect(bodyOf('lookup')['idToken'], _jwt('ada', serial: 1));
+      expect(auth.currentUser!.displayName, 'Ada L.');
+      expect((await restart()).currentUser, isNotNull);
+    });
+
+    test('a change to the account is repeated with the new token', () async {
+      answers['update'] = (body) =>
+          body.containsKey('displayName') && body['idToken'] == _jwt('ada')
+          ? lateAnswer.future
+          : _tokens('ada', serial: 1);
+
+      final update = user.updateDisplayName('Ada L.');
+      await user.updatePassword('secret2');
+      lateAnswer.complete(_error('TOKEN_EXPIRED'));
+      await update;
+
+      expect(bodyOf('update')['displayName'], 'Ada L.');
+      expect(bodyOf('update')['idToken'], _jwt('ada', serial: 1));
+      expect(auth.currentUser, isNotNull);
+    });
+
+    test('ends the session if the new token is refused too', () async {
+      var disabled = false;
+      holdLookup(current: () => disabled ? _error('USER_DISABLED') : null);
+
+      final reload = failureOf(user.reload());
+      await user.updatePassword('secret2');
+      disabled = true;
+      lateAnswer.complete(_error('TOKEN_EXPIRED'));
+
+      expect((await reload).code, 'user-disabled');
+      expect(auth.currentUser, isNull);
+      expect(files(), isEmpty);
+    });
+
+    test('is not repeated after a sign-out', () async {
+      holdLookup();
+
+      final reload = failureOf(user.reload());
+      await user.updatePassword('secret2');
+      await auth.signOut();
+      final before = requests.length;
+      lateAnswer.complete(_error('TOKEN_EXPIRED'));
+
+      expect((await reload).code, 'user-token-expired');
+      expect(requests.length, before);
+      expect(auth.currentUser, isNull);
+    });
+  });
+
+  group('a request that fails before the answer to a change of password', () {
+    late User user;
+    late Completer<Object?> change;
+
+    setUp(() async {
+      user = await signIn();
+      change = Completer();
+      answers['update'] = (_) => change.future;
+      answers['token'] = (_) => _error('TOKEN_EXPIRED');
+      answers['lookup'] = (body) => body['idToken'] == _jwt('ada')
+          ? _error('TOKEN_EXPIRED')
+          : {
+              'users': [account],
+            };
+    });
+
+    test('waits for the new tokens', () async {
+      final update = user.updatePassword('secret2');
+      final reload = user.reload();
+      final token = user.getIdToken(true);
+      await pumpEventQueue();
+      expect(auth.currentUser, isNotNull);
+      change.complete(_tokens('ada', serial: 1));
+      await Future.wait([update, reload]);
+
+      expect(await token, _jwt('ada', serial: 1));
+      expect(auth.currentUser, isNotNull);
+      expect((await restart()).currentUser, isNotNull);
+    });
+
+    test('waits for the new tokens of a password that is linked', () async {
+      account['providerUserInfo'] = <Object?>[];
+      final lookup = answers['lookup']!;
+      answers['lookup'] = (_) => {
+        'users': [account],
+      };
+      answers['signUp'] = (_) => change.future;
+
+      final link = user.linkWithCredential(
+        EmailAuthProvider.credential(email: 'ada@example.com', password: 'x'),
+      );
+      await pumpEventQueue();
+      expect(count('signUp'), 1);
+      answers['lookup'] = lookup;
+      final reload = user.reload();
+      await pumpEventQueue();
+      change.complete(_tokens('ada', serial: 1));
+      await Future.wait([link, reload]);
+
+      expect(auth.currentUser, isNotNull);
+    });
+
+    test('ends the session if the change fails', () async {
+      final update = failureOf(user.updatePassword('secret2'));
+      final reload = failureOf(user.reload());
+      await pumpEventQueue();
+      change.complete(const SocketException('down'));
+
+      expect((await update).code, 'network-request-failed');
+      expect((await reload).code, 'user-token-expired');
+      expect(auth.currentUser, isNull);
+      expect(files(), isEmpty);
+    });
+
+    test('two changes that are both refused do not wait forever', () async {
+      final updates = [
+        failureOf(user.updatePassword('secret2')),
+        failureOf(user.updateDisplayName('Ada L.')),
+      ];
+      await pumpEventQueue();
+      change.complete(_error('TOKEN_EXPIRED'));
+
+      for (final error in await Future.wait(updates)) {
+        expect(error.code, 'user-token-expired');
+      }
+      expect(auth.currentUser, isNull);
+    });
+  });
+
+  test('a reload refused without new tokens ends the session', () async {
+    // The token is refreshed by the reload itself, and is still refused.
+    answers['signInWithPassword'] = (_) => _tokens('ada', expiresIn: 60);
+    var serial = 0;
+    answers['token'] = (_) => {
+      'id_token': _jwt('ada', serial: ++serial),
+      'refresh_token': 'refresh-$serial',
+      'expires_in': '3600',
+    };
+    final user = await signIn();
+    // As after an hour: the next request refreshes the token.
+    answers['update'] = (_) => _tokens('ada', serial: 9, expiresIn: 60);
+    answers['lookup'] = (_) => const SocketException('down');
+    await failureOf(user.updatePassword('secret2'));
+    answers['lookup'] = (_) => _error('TOKEN_EXPIRED');
+    final before = (count('token'), count('lookup'));
+
+    expect((await failureOf(user.reload())).code, 'user-token-expired');
+
+    expect((count('token'), count('lookup')), (before.$1, before.$2 + 1));
+    expect(auth.currentUser, isNull);
+    expect(files(), isEmpty);
+  });
+
   group('streams', () {
     test('each reports its own changes, after the current user', () async {
       final log = <String>[];

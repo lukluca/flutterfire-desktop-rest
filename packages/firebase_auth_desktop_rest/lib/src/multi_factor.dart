@@ -76,16 +76,13 @@ class _RestMultiFactor extends MultiFactorPlatform {
     String? displayName,
   }) async {
     if (assertion is! _EnrollmentAssertion) throw _unsupported(assertion);
-    final user = _user;
-    await user._take(
-      await _restAuth._callAs(user._current, 'mfaEnrollment:finalize', {
-        'displayName': displayName,
-        'totpVerificationInfo': {
-          'sessionInfo': assertion.sessionInfo,
-          'verificationCode': assertion.code,
-        },
-      }),
-    );
+    await _user._changeAccount('mfaEnrollment:finalize', {
+      'displayName': displayName,
+      'totpVerificationInfo': {
+        'sessionInfo': assertion.sessionInfo,
+        'verificationCode': assertion.code,
+      },
+    });
   }
 
   @override
@@ -97,12 +94,9 @@ class _RestMultiFactor extends MultiFactorPlatform {
     if (uid == null) {
       throw ArgumentError('Either factorUid or multiFactorInfo is needed');
     }
-    final user = _user;
-    await user._take(
-      await _restAuth._callAs(user._current, 'mfaEnrollment:withdraw', {
-        'mfaEnrollmentId': uid,
-      }),
-    );
+    await _user._changeAccount('mfaEnrollment:withdraw', {
+      'mfaEnrollmentId': uid,
+    });
   }
 }
 

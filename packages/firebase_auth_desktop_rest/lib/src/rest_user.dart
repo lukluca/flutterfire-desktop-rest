@@ -35,10 +35,9 @@ class _RestUser extends UserPlatform {
     _auth._close(_session);
   }
 
-  /// Takes the result of a change to the account. Its tokens are kept even if
-  /// the account cannot be read again: the old ones may be revoked.
-  Future<void> _take(Map<String, Object?> response) async {
-    final ofToken = _session.takeTokens(response);
+  /// Reads the account again after a change to it. The new tokens, if
+  /// [ofToken], are made known even if that fails: the old ones may be revoked.
+  Future<void> _readAgain({required bool ofToken}) async {
     try {
       await _auth._readAccount(_session);
     } finally {
@@ -46,12 +45,22 @@ class _RestUser extends UserPlatform {
     }
   }
 
-  Future<void> _update(Map<String, Object?> changes) async => await _take(
-    await _auth._callAs(_current, 'update', {
-      ...changes,
-      'returnSecureToken': true,
-    }),
-  );
+  Future<void> _update(Map<String, Object?> changes) =>
+      _changeAccount('update', {...changes, 'returnSecureToken': true});
+
+  /// Changes the account with a call to [method].
+  Future<void> _changeAccount(String method, Map<String, Object?> body) async {
+    final session = _current;
+    final response = await _auth._change(
+      session,
+      (idToken) => _auth._api.accounts(method, {
+        ...body,
+        'idToken': idToken,
+        'tenantId': session.tenantId,
+      }),
+    );
+    await _readAgain(ofToken: response.containsKey('idToken'));
+  }
 
   @override
   Future<void> updateProfile(Map<String, String?> profile) async {
@@ -110,15 +119,15 @@ class _RestUser extends UserPlatform {
         'The account already has a credential of ${credential.providerId}.',
       );
     }
-    final response = await _auth._onBehalfOf(
+    final response = await _auth._change(
       session,
-      () async => await _auth._exchange(
+      (idToken) => _auth._exchange(
         credential,
-        linkTo: await _auth._idToken(session),
+        linkTo: idToken,
         tenantId: session.tenantId,
       ),
     );
-    await _take(response);
+    await _readAgain(ofToken: response.containsKey('idToken'));
     return _credentialOf(response, credential.providerId);
   }
 
@@ -176,7 +185,7 @@ class _RestUser extends UserPlatform {
       complete: (response) => _reauthenticated(response, providerId),
     );
     if (Session.of(response).uid != _session.uid) throw _mismatch;
-    await _take(response);
+    await _readAgain(ofToken: _session.takeTokens(response));
     return _credentialOf(response, providerId);
   }
 

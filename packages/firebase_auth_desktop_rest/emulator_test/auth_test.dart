@@ -218,6 +218,21 @@ void main() {
     await auth.signInWithEmailAndPassword(email: email, password: _password);
   });
 
+  test('a change of password keeps the requests in progress', () async {
+    final user = await register(_newEmail());
+    // The emulator revokes the tokens of the seconds before.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+
+    await Future.wait([
+      user.updatePassword('secret-2'),
+      user.reload(),
+      user.getIdToken(true),
+    ]);
+
+    expect(auth.currentUser?.uid, user.uid);
+    await user.reload();
+  });
+
   test('a custom token opens a session', () async {
     // The emulator accepts tokens that are not signed.
     String part(Object json) =>

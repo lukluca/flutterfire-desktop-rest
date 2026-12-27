@@ -120,19 +120,41 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     _changes.add((user: null, ofUser: true, ofToken: true));
   }
 
-  /// Runs a request made on behalf of [session], which ends if the server says
-  /// that it is no longer valid.
+  /// Whether [error] says that the tokens of the user are no longer valid.
+  static bool _isRefusal(FirebaseAuthException error) =>
+      const {'user-disabled', 'user-token-expired'}.contains(error.code);
+
+  /// Whether [session], after the server refused its tokens, goes on with other
+  /// ones: [replaced] tells if it has them.
+  ///
+  /// The refusal can arrive before the answer to the change of password that
+  /// caused it, which brings the new tokens: that answer is waited for.
+  Future<bool> _goesOn(Session session, bool Function() replaced) async {
+    if (!replaced()) await session.changesDone;
+    return replaced() && _isCurrent(session);
+  }
+
+  /// Runs [request] with the ID token of [session], which ends if the server
+  /// refuses it.
+  ///
+  /// If the session receives another token in the meantime, as after a
+  /// change of password, only the old one was refused: the request is repeated
+  /// with the new one.
   Future<T> _onBehalfOf<T>(
     Session session,
-    Future<T> Function() request,
+    Future<T> Function(String idToken) request,
   ) async {
-    try {
-      return await request();
-    } on FirebaseAuthException catch (error) {
-      if (const {'user-disabled', 'user-token-expired'}.contains(error.code)) {
-        _close(session);
+    while (true) {
+      final idToken = await _idToken(session);
+      try {
+        return await request(idToken);
+      } on FirebaseAuthException catch (error) {
+        if (!_isRefusal(error)) rethrow;
+        if (!await _goesOn(session, () => session.idToken != idToken)) {
+          _close(session);
+          rethrow;
+        }
       }
-      rethrow;
     }
   }
 
@@ -145,9 +167,18 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     return session.idToken;
   }
 
-  Future<void> _refresh(Session session) => _onBehalfOf(session, () async {
+  Future<void> _refresh(Session session) async {
     final before = session.refreshToken;
-    final response = await _api.refresh(before);
+    final Map<String, Object?> response;
+    try {
+      response = await _api.refresh(before);
+    } on FirebaseAuthException catch (error) {
+      if (!_isRefusal(error)) rethrow;
+      // Only the old token was refused: the newer ones are the result.
+      if (await _goesOn(session, () => session.refreshToken != before)) return;
+      _close(session);
+      rethrow;
+    }
     // Another request, such as a change of password, may have brought newer
     // tokens in the meantime.
     if (session.refreshToken != before) return;
@@ -155,7 +186,22 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
       throw localError('internal-error', 'The server sent no tokens.');
     }
     _publish(session, ofToken: true);
-  });
+  }
+
+  /// Like [_onBehalfOf], for a [request] whose answer can carry new tokens.
+  /// They are taken at once: the old ones may be revoked.
+  Future<Map<String, Object?>> _change(
+    Session session,
+    Future<Map<String, Object?>> Function(String idToken) request,
+  ) => _onBehalfOf(
+    session,
+    (idToken) => session.during(
+      request(idToken).then((response) {
+        session.takeTokens(response);
+        return response;
+      }),
+    ),
+  );
 
   /// Calls `accounts:<method>` with the ID token of [session].
   Future<Map<String, Object?>> _callAs(
@@ -164,15 +210,16 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     Map<String, Object?> body = const {},
   ]) => _onBehalfOf(
     session,
-    () async => await _api.accounts(method, {
+    (idToken) => _api.accounts(method, {
       ...body,
-      'idToken': await _idToken(session),
+      'idToken': idToken,
       'tenantId': session.tenantId,
     }),
   );
 
-  Future<void> _readAccount(Session session) => _onBehalfOf(session, () async {
-    final idToken = await _idToken(session);
+  Future<void> _readAccount(Session session) => _onBehalfOf(session, (
+    idToken,
+  ) async {
     // Numbered when sent: the answers can come in another order.
     final lookup = ++_lookups;
     final response = await _api.accounts('lookup', {

@@ -5,6 +5,8 @@ environment:
   sdk: ^3.12.0
 
 workspace:
+  - packages/cloud_firestore_desktop_rest
+  - packages/cloud_firestore_desktop_rest/example
   - packages/cloud_functions_desktop_rest
   - packages/cloud_functions_desktop_rest/example
   - packages/firebase_auth_desktop_rest

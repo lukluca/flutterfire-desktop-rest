@@ -2,6 +2,7 @@
 library;
 
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart';
+import 'package:flutter/foundation.dart';
 
 /// A [FirebasePlatform] that keeps the apps and their options in memory. The
 /// options must be passed to `Firebase.initializeApp`: there is no native
@@ -12,6 +13,12 @@ class FirebaseCoreRest extends FirebasePlatform {
   static void registerWith() {
     FirebasePlatform.instance = FirebaseCoreRest();
   }
+
+  /// What the other packages have to prepare for each new app, such as the user
+  /// signed in when the last run ended. `Firebase.initializeApp` waits for all
+  /// of them, so none must take long; one that fails is reported and ignored.
+  static final Set<Future<void> Function(FirebaseAppPlatform app)>
+  initializers = {};
 
   final Map<String, _RestFirebaseApp> _apps = {};
 
@@ -29,15 +36,31 @@ class FirebaseCoreRest extends FirebasePlatform {
       if (options != null && !_sameProject(options, existing.options)) {
         throw duplicateApp(appName);
       }
+      await existing.ready;
       return existing;
     }
     if (options == null) throw coreNotInitialized();
-    return _apps[appName] = _RestFirebaseApp(
+    final app = _apps[appName] = _RestFirebaseApp(
       appName,
       options,
       onDelete: () => _apps.remove(appName),
     );
+    await (app.ready = _prepare(app));
+    return app;
   }
+
+  static Future<void> _prepare(FirebaseAppPlatform app) => Future.wait([
+    for (final initializer in initializers)
+      Future.sync(() => initializer(app)).catchError(
+        (Object error, StackTrace stack) => FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: 'firebase_core_desktop_rest',
+          ),
+        ),
+      ),
+  ]);
 
   @override
   FirebaseAppPlatform app([String name = defaultFirebaseAppName]) =>
@@ -60,6 +83,9 @@ class _RestFirebaseApp extends FirebaseAppPlatform {
   _RestFirebaseApp(super.name, super.options, {required this.onDelete});
 
   final void Function() onDelete;
+
+  /// Completes when the [FirebaseCoreRest.initializers] have.
+  Future<void> ready = Future.value();
 
   @override
   bool get isAutomaticDataCollectionEnabled => false;

@@ -38,6 +38,12 @@ for package in "$copy"/*/; do
   echo "== $(basename "$package"), Flutter $minimum"
   rm -rf example .dart_tool build pubspec.lock
   sed -i.bak '/^resolution: workspace$/d' pubspec.yaml
+  # The version that the others need may not be on pub.dev yet.
+  if [ "$(basename "$package")" != firebase_core_desktop_rest ]; then
+    printf 'dependency_overrides:\n  %s:\n    path: ../%s\n' \
+      firebase_core_desktop_rest firebase_core_desktop_rest \
+      >pubspec_overrides.yaml
+  fi
   flutter pub get
   flutter analyze
   flutter test

@@ -4,10 +4,14 @@ import 'dart:io';
 
 import 'package:firebase_auth_desktop_rest/src/auth_api.dart';
 import 'package:firebase_auth_desktop_rest/src/auth_errors.dart';
+import 'package:firebase_auth_desktop_rest/src/keyring.dart';
 import 'package:firebase_auth_desktop_rest/src/session.dart';
 import 'package:firebase_auth_desktop_rest/src/session_store.dart';
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_desktop_rest/firebase_core_desktop_rest.dart';
+import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
+    show FirebaseAppPlatform;
 import 'package:http/http.dart' as http;
 
 part 'rest_user.dart';
@@ -22,12 +26,17 @@ typedef _Change = ({UserPlatform? user, bool ofUser, bool ofToken});
 /// multi-factor authentication. Their methods throw an `UnimplementedError`.
 class FirebaseAuthRest extends FirebaseAuthPlatform {
   /// Creates the implementation. In tests [client] replaces the HTTP client,
-  /// and [sessions] the directory where the sessions are kept.
-  FirebaseAuthRest({http.Client? client, Directory? sessions})
+  /// [sessions] the directory where the sessions are kept, and [keyring] the
+  /// one of the system.
+  FirebaseAuthRest({http.Client? client, Directory? sessions, Keyring? keyring})
     : this._(
         null,
         client == null ? http.Client.new : () => client,
-        SessionStore(sessions),
+        SessionStore(
+          directory: sessions,
+          keyring: keyring,
+          allowUnencrypted: () => allowUnencryptedSession,
+        ),
       );
 
   FirebaseAuthRest._(FirebaseApp? app, this._openClient, this._store)
@@ -37,10 +46,28 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   /// generated plugin registrant.
   static void registerWith() {
     FirebaseAuthPlatform.instance = FirebaseAuthRest();
+    FirebaseCoreRest.initializers.add(_prepare);
+  }
+
+  /// Whether the session is kept in a file that is **not encrypted** when the
+  /// system has no keyring that can be used. Otherwise, there, it ends with the
+  /// app. Set it before `Firebase.initializeApp`.
+  static bool allowUnencryptedSession = false;
+
+  /// Reads the session of [app] before `Firebase.initializeApp` returns, so
+  /// that `FirebaseAuth.currentUser` is right from the start.
+  static Future<void> _prepare(FirebaseAppPlatform app) async {
+    if (FirebaseAuthPlatform.instance case final FirebaseAuthRest auth) {
+      final key = _keyOf(app.options.apiKey, app.name);
+      auth._prepared[key] = await auth._store.read(key);
+    }
   }
 
   final http.Client Function() _openClient;
   final SessionStore _store;
+
+  /// The sessions read by [_prepare], until [delegateFor] takes them.
+  final _prepared = <String, Session?>{};
 
   /// Opened at the first request: [registerWith] runs before `main()`, where
   /// the app may set the `HttpOverrides` that a client reads when created.
@@ -53,13 +80,18 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   _RestUser? _currentUser;
   bool _persistent = true;
 
+  /// The reading of the stored session, `null` when it is not in progress.
+  /// Whatever changes the user in the meantime sets it to `null`, and what is
+  /// read is then ignored.
+  Future<void>? _restoring;
+
   /// How many times an account was looked up. It is not kept by the session,
   /// because a new sign-in of the same user is merged into the current one.
   int _lookups = 0;
 
   @override
   FirebaseAuthPlatform delegateFor({required FirebaseApp app}) =>
-      FirebaseAuthRest._(app, () => _client, _store).._restore();
+      FirebaseAuthRest._(app, () => _client, _store).._start(_prepared);
 
   /// The current user is read from the disk, not received from the platform.
   @override
@@ -77,22 +109,49 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   String get _storeKey {
     final emulator = _api.emulator;
     final origin = emulator == null ? '' : '@${emulator.host}:${emulator.port}';
-    return '${_api.apiKey}:${app.name}$origin';
+    return '${_keyOf(_api.apiKey, app.name)}$origin';
   }
 
-  void _restore() {
-    final previous = _session?.uid;
-    final session = _persistent ? _store.read(_storeKey) : null;
+  static String _keyOf(String apiKey, String appName) => '$apiKey:$appName';
+
+  /// Takes the session from [prepared]. It is not there only if the app was
+  /// initialized before this implementation was registered.
+  void _start(Map<String, Session?> prepared) {
+    if (!prepared.containsKey(_storeKey)) return unawaited(_restore());
+    final session = prepared.remove(_storeKey);
+    if (session == null) return;
     _session = session;
-    _currentUser = session == null ? null : _RestUser(this, session);
-    if (previous != session?.uid) {
+    _currentUser = _RestUser(this, session);
+  }
+
+  /// Replaces the current user with the stored one, if there is any.
+  Future<void> _restore() {
+    final hadUser = _session != null;
+    _session = null;
+    _currentUser = null;
+    if (hadUser) _changes.add((user: null, ofUser: true, ofToken: true));
+    late final Future<void> restoring;
+    Future<void> restore() async {
+      final session = _persistent ? await _store.read(_storeKey) : null;
+      if (!identical(_restoring, restoring)) return;
+      _restoring = null;
+      if (session == null || _changes.isClosed) return;
+      _session = session;
+      _currentUser = _RestUser(this, session);
       _changes.add((user: _currentUser, ofUser: true, ofToken: true));
     }
+
+    // Not before `_restoring` is set.
+    return _restoring = restoring = Future.microtask(restore);
   }
 
-  void _save() {
+  /// The last [_save].
+  Future<void> _saved = Future.value();
+
+  /// Completes when the session is stored, or cannot be.
+  Future<void> _save() {
     final session = _session;
-    session == null || !_persistent
+    return session == null || !_persistent
         ? _store.delete(_storeKey)
         : _store.write(_storeKey, session);
   }
@@ -105,7 +164,7 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   void _publish(Session session, {bool ofUser = false, bool ofToken = false}) {
     if (!_isCurrent(session)) return;
     _currentUser = _RestUser(this, session);
-    _save();
+    unawaited(_saved = _save());
     _changes.add((user: _currentUser, ofUser: ofUser, ofToken: ofToken));
   }
 
@@ -113,7 +172,7 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
     if (session == null || !_isCurrent(session)) return;
     _session = null;
     _currentUser = null;
-    _save();
+    unawaited(_save());
     _changes.add((user: null, ofUser: true, ofToken: true));
   }
 
@@ -197,12 +256,20 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   }) async {
     final opened = Session.of(response);
     await _readAccount(opened);
+    _restoring = null;
     final current = _session;
     final sameUser = current != null && current.uid == opened.uid;
     // The `User` objects the app already holds stay valid.
     sameUser ? current.adopt(opened) : _session = opened;
     _publish(_session!, ofUser: !sameUser, ofToken: true);
-    return _credential(response, providerId: providerId, isNewUser: isNewUser);
+    final credential = _credential(
+      response,
+      providerId: providerId,
+      isNewUser: isNewUser,
+    );
+    // The app may end right after the sign-in.
+    await _saved;
+    return credential;
   }
 
   UserCredentialPlatform _credential(
@@ -346,15 +413,25 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   Stream<UserPlatform?> userChanges() => _usersOf((_) => true);
 
   /// The current user, then the one after every change that [test] accepts.
-  Stream<UserPlatform?> _usersOf(bool Function(_Change) test) => Stream.multi((
-    listener,
-  ) {
-    listener.add(_currentUser);
-    final subscription = _changes.stream
-        .where(test)
-        .listen((change) => listener.add(change.user), onDone: listener.close);
-    listener.onCancel = subscription.cancel;
-  });
+  Stream<UserPlatform?> _usersOf(bool Function(_Change) test) =>
+      Stream.multi((listener) {
+        StreamSubscription<_Change>? subscription;
+        void start() {
+          if (!listener.hasListener) return;
+          listener.add(_currentUser);
+          subscription = _changes.stream
+              .where(test)
+              .listen(
+                (change) => listener.add(change.user),
+                onDone: listener.close,
+              );
+        }
+
+        listener.onCancel = () => subscription?.cancel();
+        // Until the stored session is read it is not known who the user is.
+        final restoring = _restoring;
+        restoring == null ? start() : unawaited(restoring.then((_) => start()));
+      });
 
   @override
   String? get languageCode => _api.languageCode;
@@ -366,7 +443,7 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
   @override
   Future<void> useAuthEmulator(String host, int port) async {
     _api.emulator = (host: host, port: port);
-    _restore();
+    await _restore();
   }
 
   /// The settings are for features that are not here, and for iOS.
@@ -388,7 +465,9 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
       Persistence.LOCAL || Persistence.INDEXED_DB => true,
       Persistence.NONE || Persistence.SESSION => false,
     };
-    _save();
+    // With nobody signed in there may still be a session that is being read, or
+    // that a locked keyring does not let read.
+    if (!_persistent || _session != null) await _save();
   }
 
   @override
@@ -450,7 +529,12 @@ class FirebaseAuthRest extends FirebaseAuthPlatform {
       );
 
   @override
-  Future<void> signOut() async => _close(_session);
+  Future<void> signOut() async {
+    _restoring = null;
+    _close(_session);
+    // Also one that could not be read, because the keyring is locked.
+    await _store.delete(_storeKey);
+  }
 
   @override
   Future<void> sendPasswordResetEmail(

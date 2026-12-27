@@ -33,7 +33,7 @@ dependencies:
 
   An app that signs nobody in can set `(_) async => null` to silence the warning.
 
-- **Session:** on Linux the signed-in user is kept in a file that only the user of the system can open, but that is not encrypted: see [`firebase_auth_desktop_rest`](packages/firebase_auth_desktop_rest#where-the-session-is-kept).
+- **Session:** on Linux the signed-in user is kept in a file encrypted with a key in the system keyring, or in memory only where there is no keyring: see [`firebase_auth_desktop_rest`](packages/firebase_auth_desktop_rest#where-the-session-is-kept).
 
 ## Limits
 
@@ -56,6 +56,9 @@ flutter analyze
 tool/with-emulators.sh bash ../tool/emulator-tests.sh
 tool/with-emulators.sh bash ../tool/smoke-test.sh linux     # on Linux
 tool/with-emulators.sh bash ../tool/smoke-test.sh windows   # on Windows
+
+# With a real keyring, on Linux (dbus-run-session and gnome-keyring-daemon):
+tool/keyring-tests.sh
 
 # With the minimum Flutter version of the packages in PATH, instead of the one in .fvmrc:
 tool/minimum-version.sh test
